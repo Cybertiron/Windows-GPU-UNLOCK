@@ -107,6 +107,19 @@ static BOOLEAN GuHeadlessCheckInner(VOID) {
   s=GuHeadlessSnapshot(&current);
   if(s!=EFI_SUCCESS)return FALSE;
   UINTN own=0;
+#ifdef GU_LOCAL_CHILD_RELEASE
+  /* Local two-card board: the second card's own firmware GOP driver (no children) is released
+     by this child itself; until then exactly that one edge may remain on the card. */
+  UINTN pending=0;EFI_GUID pciIo=EFI_PCI_IO_PROTOCOL_GUID;
+  for(UINTN i=0;i<current.count;i++) {
+    GU_HEADLESS_EDGE *e=&current.edges[i];
+    if(e->handle==Gu.handle && !Gu.owned && e->attributes==EFI_OPEN_PROTOCOL_BY_DRIVER && e->controller==Gu.handle &&
+       e->count==1 && e->agent && e->agent!=Gu.image && GuHeadlessGuid(&e->protocol,&pciIo)) {
+      pending++;current.edges[i]=current.edges[--current.count];i--;
+    }
+  }
+  if(pending>1)return FALSE;
+#endif
   for(UINTN i=0;i<current.count;i++) {
     const GU_HEADLESS_EDGE *e=&current.edges[i];
     if(GuHeadlessOwn(e)){own++;continue;}

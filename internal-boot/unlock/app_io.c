@@ -64,6 +64,10 @@ static BOOLEAN UsbPath(EFI_HANDLE Handle) {
 #elif defined(GU_INTERNAL_BOOT) && !defined(GU_USB_MEDIA)
   return GuAllowedMediaPath(path,TRUE);
 #else
+#ifdef GU_USB_MEDIA
+  /* Local: the one configured internal partition is accepted like the USB stick. */
+  if(GuPathIsPartition(path,&GuInternalPartition))return TRUE;
+#endif
   UINTN total=0;BOOLEAN usb=FALSE;
   for(UINTN nodes=0;nodes<64 && total+4<=4096;nodes++) {
     UINTN n=path->Length[0]+((UINTN)path->Length[1]<<8);

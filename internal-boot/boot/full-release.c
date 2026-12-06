@@ -55,6 +55,12 @@ static BOOLEAN OwnRecord(EFI_HANDLE h,const EFI_OPEN_PROTOCOL_INFORMATION_ENTRY 
 #ifdef GU_RELEASE_PARENT_AUDIT
 #include "release-ownership-audit.h"
 #endif
+#ifdef GU_LOCAL_SECOND_TARGET_BUS
+#if GU_LOCAL_SECOND_TARGET_BUS == GU_TARGET_BUS || GU_LOCAL_SECOND_TARGET_BUS < 1 || GU_LOCAL_SECOND_TARGET_BUS > 255
+#error GU_LOCAL_SECOND_TARGET_BUS must be another nonzero bus
+#endif
+static EFI_HANDLE SecondPci;
+#endif
 static const UINT32 ColdOffsets[]={0,0x118128,0x118234,0x110100,0x1fa828,0x823804,0x82381c,0x823820,0x1183a4};
 static EFI_STATUS Note(const char *event,EFI_STATUS s) {
   EFI_STATUS written=Full.Log(Full.Context,event,s);return s==EFI_SUCCESS?written:s;
@@ -189,7 +195,11 @@ EFI_STATUS GuPeekCold(EFI_SYSTEM_TABLE *t,UINT32 *values) {
   for(UINTN i=0;s==EFI_SUCCESS && i<n;i++) {
     EFI_PCI_IO_PROTOCOL *io=NULL;UINTN seg=0,bus=0,dev=0,fun=0;UINT32 cfg[16];
     if(Interface(bs,handles[i],&PciGuid,(VOID **)&io)!=EFI_SUCCESS || !io->GetLocation || !io->Pci.Read)continue;
-    if(io->GetLocation(io,&seg,&bus,&dev,&fun)!=EFI_SUCCESS || seg!=GU_TARGET_SEGMENT || bus!=GU_TARGET_BUS || dev || fun)continue;
+    if(io->GetLocation(io,&seg,&bus,&dev,&fun)!=EFI_SUCCESS)continue;
+#ifdef GU_LOCAL_SECOND_TARGET_BUS
+    if(seg==GU_TARGET_SEGMENT && bus==GU_LOCAL_SECOND_TARGET_BUS && !dev && !fun)SecondPci=handles[i];
+#endif
+    if(seg!=GU_TARGET_SEGMENT || bus!=GU_TARGET_BUS || dev || fun)continue;
     if(io->Pci.Read(io,EfiPciIoWidthUint32,0,16,cfg)!=EFI_SUCCESS)continue;
     if(cfg[0]!=GU_BOARD_ID || cfg[11]!=GU_BOARD_SUBSYSTEM || (cfg[2]>>24)!=3)continue;
     found++;target=io;targetHandle=handles[i];for(UINTN j=0;j<16;j++)targetConfig[j]=cfg[j];
@@ -482,6 +492,39 @@ static UINTN EdgeClass(const EDGE *e,UINTN stage) {
   return 0;
 }
 #endif
+#if defined(GU_USB_MEDIA) && !(defined(GU_HEADLESS_RESEARCH) && GU_CONSOLE_AGGREGATE)
+/* Local (not upstream): a monitor's USB hub powers down once the RTX display is
+ * released, so its UsbIo children vanish. USB edges are not GPU/console state:
+ * ignore UsbIo/Usb2Hc edges and every edge on a handle that carries UsbIo. */
+static const EFI_GUID UsbIoGuid={0x2b2f68d6,0x0cd2,0x44cf,{0x8e,0x8b,0xbb,0xa2,0x0b,0x1b,0x5b,0x75}};
+static const EFI_GUID Usb2HcGuid={0x3e745226,0x9818,0x45b6,{0xa2,0xac,0xd7,0xcd,0x0e,0x8b,0xa2,0xbc}};
+static BOOLEAN UsbHandleIn(const GRAPH *g,EFI_HANDLE h) {
+  for(UINTN i=0;i<g->Count;i++)if(g->Edges[i].Handle==h && GuGuidEqual(&g->Edges[i].Protocol,&UsbIoGuid))return TRUE;
+  return FALSE;
+}
+static BOOLEAN UsbEdge(const GRAPH *g,const EDGE *e) {
+  if(GuGuidEqual(&e->Protocol,&UsbIoGuid) || GuGuidEqual(&e->Protocol,&Usb2HcGuid))return TRUE;
+  return UsbHandleIn(PreparedGraph,e->Handle) || UsbHandleIn(g,e->Handle);
+}
+#define GU_USB_EDGE(g,e) UsbEdge(g,e)
+#else
+#define GU_USB_EDGE(g,e) FALSE
+#endif
+#if defined(GU_LOCAL_SECOND_TARGET_BUS) && !(defined(GU_HEADLESS_RESEARCH) && GU_CONSOLE_AGGREGATE)
+static BOOLEAN SecondEdge(const EDGE *e) {
+  if(!SecondPci)return FALSE;
+  if(e->Handle==SecondPci)return TRUE;
+  for(UINTN i=0;i<PreparedGraph->Count;i++) {
+    const EDGE *o=&PreparedGraph->Edges[i];
+    if(o->Handle==SecondPci && o->Attributes==EFI_OPEN_PROTOCOL_BY_DRIVER && GuGuidEqual(&o->Protocol,&PciGuid) &&
+       o->Agent && o->Agent==e->Agent)return TRUE;
+  }
+  return FALSE;
+}
+#define GU_SECOND_EDGE(e) SecondEdge(e)
+#else
+#define GU_SECOND_EDGE(e) FALSE
+#endif
 static BOOLEAN FullExpected(const GRAPH *g,UINTN stage) {
 #if defined(GU_HEADLESS_RESEARCH) && GU_CONSOLE_AGGREGATE
   UINTN wanted=0,own=0;
@@ -503,15 +546,19 @@ static BOOLEAN FullExpected(const GRAPH *g,UINTN stage) {
   }
   return g->Count==wanted+own;
 #else
-  UINTN wanted=0,own=0;
+  UINTN wanted=0,own=0,usb=0;
   for(UINTN i=0;i<g->Count;i++) {
     const EDGE *e=&g->Edges[i];
     if(Full.Owned && e->Handle==PreparedPlan.RtxPci && e->Agent==Full.Image && !e->Controller &&
        e->Attributes==EFI_OPEN_PROTOCOL_EXCLUSIVE && e->Count==1 && GuGuidEqual(&e->Protocol,&PciGuid))own++;
+    else if(GU_USB_EDGE(g,e))usb++;
+    else if(GU_SECOND_EDGE(e))usb++;
   }
   if(own!=(Full.Owned?1U:0U))return FALSE;
   for(UINTN i=0;i<PreparedGraph->Count;i++) {
     const EDGE *e=&PreparedGraph->Edges[i];
+    if(GU_USB_EDGE(g,e))continue;
+    if(GU_SECOND_EDGE(e))continue;
     if(Removed(&PreparedPlan,e,2))continue;
 #ifdef GU_MULTI_DISPLAY_RELEASE
     BOOLEAN removedEdid=FALSE;
@@ -525,7 +572,7 @@ static BOOLEAN FullExpected(const GRAPH *g,UINTN stage) {
     for(UINTN j=0;j<g->Count;j++)if(SameEdge(e,&g->Edges[j]))found++;
     if(found!=1)return FALSE;
   }
-  return g->Count==wanted+own;
+  return g->Count==wanted+own+usb;
 #endif
 }
 static EFI_STATUS AmdOnly(VOID) {

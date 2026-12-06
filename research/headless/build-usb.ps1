@@ -31,7 +31,10 @@ $windows=@(Get-Partition | Where-Object {$_.Guid -and [guid]$_.Guid -eq $Windows
 if($windows.Count -ne 1 -or !$windows[0].IsSystem){throw 'WindowsEspGuid must identify the current system EFI partition'}
 $config=Join-Path $boot 'platform-config.h';$marker='/* Local USB configuration (build-usb.ps1). Internal partition unused under GU_USB_MEDIA. */'
 if((Test-Path -LiteralPath $config) -and (Get-Content -LiteralPath $config -TotalCount 1) -ne $marker){throw 'platform-config.h belongs to an internal Configure.ps1 setup; move it aside before a USB build'}
-@($marker,('#define GU_INTERNAL_PARTITION_INITIALIZER '+(GuidC ([guid]::Empty))),('#define GU_WINDOWS_PARTITION_INITIALIZER '+(GuidC $WindowsEspGuid))) | Set-Content -LiteralPath $config -Encoding ascii
+# Local (not upstream): an optional internal launch partition the USB build also accepts.
+$internalGuid=[guid]::Empty;$internalFile=Join-Path $boot 'local-internal-partition.txt'
+if(Test-Path -LiteralPath $internalFile){$internalGuid=[guid]((Get-Content -LiteralPath $internalFile -TotalCount 1).Trim())}
+@($marker,('#define GU_INTERNAL_PARTITION_INITIALIZER '+(GuidC $internalGuid)),('#define GU_WINDOWS_PARTITION_INITIALIZER '+(GuidC $WindowsEspGuid))) | Set-Content -LiteralPath $config -Encoding ascii
 & (Join-Path $unlock 'build.ps1') -ExperimentalUnlock -StockProfile entryLatchedSs1Full -InternalBoot -AutomaticBoot -HeadlessResearch -UsbMedia -HardwareProfile $HardwareProfile -Clang $Clang -LldLink $LldLink -Python $Python
 if(!$?){throw 'Headless USB child build failed'}
 $childDir=Join-Path $unlock 'build/experimental/entryLatchedSs1Full/internal/automatic/headless-research/usb'
@@ -40,15 +43,28 @@ $cm=Get-Content (Join-Path $childDir 'build-manifest.json') -Raw | ConvertFrom-J
 $hash=(Get-FileHash -LiteralPath $child).Hash.ToLowerInvariant()
 if($cm.Mode -ne 'headless-research-automatic-internal-exact-card-unlock' -or $cm.EfiSha256 -ne $hash -or $cm.StockProfile -ne 'entryLatchedSs1Full' -or !$cm.CanArm -or
    $cm.HardwareProfile -ne $hw.Name -or $cm.Defines -notcontains '-DGU_USB_MEDIA'){throw 'Headless USB child contract mismatch'}
+# Local two-card board: a child-only profile (second card, no display) has no wrapper of its own.
+if($HardwareProfile -eq 'local' -and $local.ChildOnly){"Child-only profile $($hw.Name): child built ($hash), no wrapper.";return}
+# Local two-card board: optional second child pinned into this wrapper.
+$second=$env:GU_LOCAL_SECOND_CHILD;$secondDefines=@();$secondContract=@()
+if($second){
+ if($HardwareProfile -ne 'local'){throw 'GU_LOCAL_SECOND_CHILD is for a local profile build'}
+ $secondBus=[int]$env:GU_LOCAL_SECOND_BUS
+ if($secondBus -lt 1 -or $secondBus -gt 255){throw 'GU_LOCAL_SECOND_BUS must be 1..255'}
+ if(!(Test-Path -LiteralPath $second -PathType Leaf)){throw "Second child not found: $second"}
+ $secondHash=Get-GuSha256 $second;$secondBytes=(Get-Item -LiteralPath $second).Length
+ $secondDefines=@('-DGU_LOCAL_SECOND_CHILD',"-DGU_LOCAL_SECOND_TARGET_BUS=$($secondBus)U")
+ $secondContract=@(('#define GU_UNLOCK2_SHA256 "'+$secondHash+'"'),('#define GU_UNLOCK2_BYTES '+$secondBytes))
+}
 Push-Location -LiteralPath $boot
 try {
  [void][IO.Directory]::CreateDirectory((Join-Path $PWD 'build/headless'))
- @('/* Local headless child contract; GPL-2.0-only. */',('#define GU_UNLOCK_SHA256 "'+$hash+'"'),('#define GU_UNLOCK_BYTES '+(Get-Item $child).Length)) | Set-Content build/headless/child-contract.h -Encoding ascii
+ @('/* Local headless child contract; GPL-2.0-only. */',('#define GU_UNLOCK_SHA256 "'+$hash+'"'),('#define GU_UNLOCK_BYTES '+(Get-Item $child).Length))+$secondContract | Set-Content build/headless/child-contract.h -Encoding ascii
  $sources=@('handoff.c','full-release.c','full-flow.c','diagnostic.c','../unlock/checks.c','../unlock/sha256.c','../efi_runtime.c')
  $objects=@()
  foreach($source in $sources) {
   $obj='build/headless/'+[IO.Path]::GetFileNameWithoutExtension($source)+'.obj'
-  & $Clang -target x86_64-pc-windows-msvc -std=c11 -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -fshort-wchar -Os -Wall -Wextra -Werror -DGU_HEADLESS_RESEARCH -DGU_SINGLE_RTX_CONSOLE -DGU_FULL_UNLOCK -DGU_AUTOMATIC_BOOT -DGU_USB_MEDIA @($hw.Defines) -I ../../deps/edk2/MdePkg/Include -I ../../deps/edk2/MdePkg/Include/X64 -c $source -o $obj
+  & $Clang -target x86_64-pc-windows-msvc -std=c11 -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -fshort-wchar -Os -Wall -Wextra -Werror -DGU_HEADLESS_RESEARCH -DGU_SINGLE_RTX_CONSOLE -DGU_FULL_UNLOCK -DGU_AUTOMATIC_BOOT -DGU_USB_MEDIA @($hw.Defines) @secondDefines -I ../../deps/edk2/MdePkg/Include -I ../../deps/edk2/MdePkg/Include/X64 -c $source -o $obj
   if($LASTEXITCODE -ne 0){throw "Headless USB wrapper compile failed: $source"};$objects+=$obj
  }
  & $LldLink /nologo /nodefaultlib /subsystem:efi_application /entry:efi_main /machine:x64 /base:0 /dynamicbase /nxcompat /timestamp:0 /opt:ref /opt:icf /map:build/headless/HEADLESS.map /out:build/headless/HEADLESS.EFI @objects
@@ -58,6 +74,7 @@ try {
  $usbManifest=[ordered]@{Format=2;HardwareProfile=$hw.Name;Mode='single-rtx-headless-unlock-then-windows-usb';CanUnlock=$true;RequiresHumanKey=$false;HardwareTested=$false;
   ChildSha256=$hash;ChildBytes=(Get-Item $child).Length;EfiSha256=(Get-FileHash -LiteralPath build/headless/HEADLESS.EFI).Hash.ToLowerInvariant();EfiBytes=(Get-Item build/headless/HEADLESS.EFI).Length;
   BuiltUtc=[DateTime]::UtcNow.ToString('o')}
+ if($second){$usbManifest.SecondChildSha256=$secondHash;$usbManifest.SecondChildBytes=$secondBytes;$usbManifest.SecondTargetBus=$secondBus}
  if($HardwareProfile -eq 'local'){
   $currentEvidence=Assert-LocalProfileEvidence $repo
   if($currentEvidence.TreeSha256 -cne $localEvidence.TreeSha256 -or

@@ -7,6 +7,7 @@ Usage: python -I test_make_profile.py CAPTURE_DIR FWSEC_LOCATE_EXE
 """
 import importlib.util
 import json
+import os
 import re
 import shutil
 import sys
@@ -30,8 +31,17 @@ def sub(path, pattern, replace):
     path.write_bytes(new.encode())
 
 
+# Local two-card board (GU_LOCAL_MULTI_NVIDIA=1): these four relocation cases rewrite the location of
+# the graph's single NVIDIA handle; with a second NVIDIA card in the graph they test something else.
+_MULTI_SKIP = {'captures disagree on segment', 'RTX on another segment in every capture',
+               'captures disagree on bus', 'RTX on another bus in every capture'}
+
+
 def case(name, expect, mutate=None, envelope=None):
     global failures
+    if os.environ.get('GU_LOCAL_MULTI_NVIDIA') == '1' and name in _MULTI_SKIP:
+        print(f'SKIP {name}: two-card local board')
+        return
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / 'capture'
         shutil.copytree(CAPTURES, work)

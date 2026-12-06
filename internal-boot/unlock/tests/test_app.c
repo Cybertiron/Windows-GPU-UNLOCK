@@ -212,7 +212,11 @@ static EFI_STATUS EFIAPI stale_read(EFI_PCI_IO_PROTOCOL *p,EFI_PCI_IO_PROTOCOL_W
 }
 static EFI_STATUS EFIAPI disconnect(EFI_HANDLE h,EFI_HANDLE agent,EFI_HANDLE child) {
   CHECK(h==H(3) && agent==H(8) && agent!=owner_binding.ImageHandle && !child);
+#if defined(GU_LOCAL_CHILD_RELEASE) && defined(GU_AUTOMATIC_BOOT)
+  CHECK(current_tpl==TPL_APPLICATION && key_reset && !disconnect_calls && !exclusive);
+#else
   CHECK(current_tpl==TPL_APPLICATION && key_sent && prompt && key_reset && !disconnect_calls && !exclusive);
+#endif
   CHECK(GuAssets[4].firmware.data && !fake.mmio_writes && !fake.flrs && !fake.maps);
   CHECK(strstr(report_text,"release RTX firmware driver"));disconnect_calls++;
   if(app_mode==APP_HANDOFF_FAIL){config[4]|=4;return EFI_DEVICE_ERROR;}

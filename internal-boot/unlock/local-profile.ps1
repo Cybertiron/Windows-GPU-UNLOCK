@@ -78,6 +78,7 @@ function Get-LocalProfile([string]$Repo) {
   NoEdidDriver=$noEdidDriver
   Segment=$segment;LegacySegment=$legacySegment
   ConsoleAggregate=$consoleAggregate;ChildCount=$childCount;LegacyTopology=$legacyTopology
+  ChildOnly=($text -match '(?m)^#define GU_LOCAL_CHILD_ONLY 1$')
  }
 }
 
@@ -141,7 +142,7 @@ function Get-LocalInputDigest($Inputs) {
  try{return (($sha.ComputeHash($bytes) | ForEach-Object {$_.ToString('x2')}) -join '')}finally{$sha.Dispose()}
 }
 function Get-LocalTreeDigest([string]$Repo) {Get-LocalInputDigest @(Get-LocalTreeInputs $Repo)}
-function Get-LocalExpectedJobs([bool]$NoEdidDriver=$false,[bool]$ConsoleAggregate=$false) {
+function Get-LocalExpectedJobs([bool]$NoEdidDriver=$false,[bool]$ConsoleAggregate=$false,[bool]$ChildOnly=$false) {
  if($NoEdidDriver -and $ConsoleAggregate){throw 'Aggregate replay requires an EDID driver'}
  $jobs=[ordered]@{'generator refusals'=0;'stock-selection'=0;'checks (real config)'=0;
  'checks other profile (must reject)'=1;'port'=0;'fresh PCI identity'=0;'write-lock'=0;'master-attributes'=0;'runtime'=0;
@@ -153,6 +154,8 @@ function Get-LocalExpectedJobs([bool]$NoEdidDriver=$false,[bool]$ConsoleAggregat
  if($ConsoleAggregate){$jobs['release replay, aggregate console (real graph)']=0}
  elseif($NoEdidDriver){$jobs['release replay, no EDID driver (real graph)']=0}
  else {$jobs['release replay, EDID driver (real graph)']=0}
+ # Local child-only profile (second card, no display): wrapper/console jobs do not apply.
+ if($ChildOnly){foreach($k in @($jobs.Keys)){if($k -like 'r2 *' -or $k -like 'release replay*' -or $k -in @('cold pre-check (read-only)','full flow gates','research input policy')){$jobs.Remove($k)}}}
  return $jobs
 }
 function Get-LocalObjectNames($Value) {
@@ -219,7 +222,7 @@ function Assert-LocalProfileEvidence([string]$Repo) {
   if($e.Inputs[$i].Path -cne $inputs[$i].Path -or $e.Inputs[$i].Sha256 -cne $inputs[$i].Sha256){throw 'Build input path/hash changed after tests'}
  }
  if($e.TreeSha256 -cne (Get-LocalInputDigest $inputs)){throw 'Build input digest changed after tests'}
- $jobs=Get-LocalExpectedJobs $hw.NoEdidDriver $hw.ConsoleAggregate
+ $jobs=Get-LocalExpectedJobs $hw.NoEdidDriver $hw.ConsoleAggregate $hw.ChildOnly
  Assert-LocalKeys $e.Results @($jobs.Keys) 'Host jobs'
  foreach($name in $jobs.Keys){
   $job=$e.Results.$name

@@ -33,6 +33,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import struct
 import subprocess
@@ -503,6 +504,12 @@ def analyze(diag, image_dir, envelope):
     bindings = parse_bindings(lines)
     blocks = parse_handles(text)
     nvidia = [h for h, b in blocks.items() if (c := pci_config(b['raw'])) and c[0] & 0xffff == 0x10de and c[2] >> 24 == 3]
+    if os.environ.get('GU_LOCAL_MULTI_NVIDIA') == '1' and len(nvidia) > 1:
+        # Local two-card board: keep only the controller at the probe-target bus.
+        def _bus(h):
+            m = re.search(r'^pci location-status=0x0+ segment=0x[0-9a-f]+ bus=0x([0-9a-f]+) ', blocks[h]['raw'], re.M)
+            return int(m.group(1), 16) if m else None
+        nvidia = [h for h in nvidia if _bus(h) == target_bus]
     if len(nvidia) != 1 or pci_config(blocks[nvidia[0]]['raw'])[0] != board:
         fail('the graph must hold exactly one NVIDIA display controller, the probe target')
     rtx_pci = nvidia[0]
@@ -518,6 +525,9 @@ def analyze(diag, image_dir, envelope):
     if len(other) > 1:
         fail(f'expected at most one non-NVIDIA display controller (integrated GPU), found {len(other)}')
     igpu = pci_config(blocks[other[0]]['raw'])[0] if other else None
+    if os.environ.get('GU_LOCAL_CHILD_ONLY'):
+        return child_only_result(diag, raw, text, blocks, rtx_pci, igpu, words, board, subsystem, segment, target_bus,
+                                 bar0, memory, chip, prom, plm, g1, g2, g3, wpr2, ss0, ss1)
     all_gops = [h for h, b in blocks.items() if GOP in b['protocols']]
     if igpu is None:
         # The RTX must remain the only physical GOP. One additional candidate is
@@ -674,6 +684,70 @@ def analyze(diag, image_dir, envelope):
         ]
     return result
 
+WRAPPER_DEFINES = ('GU_NO_EDID_DRIVER', 'GU_LOCAL_CONSOLE_AGGREGATE', 'GU_LOCAL_CHILD_COUNT',
+                   'GU_ROOT_PORT_DEVICE', 'GU_ROOT_PORT_FUNCTION', 'GU_RTX_PATH_BYTES',
+                   'GU_CONSOLE_TEXT_SIZE', 'GU_CONSOLE_TEXT_STOP', 'GU_CONSOLE_TEXT_VERSION',
+                   'GU_CONSOLE_GFX_SIZE', 'GU_CONSOLE_GFX_STOP', 'GU_CONSOLE_GFX_VERSION',
+                   'GU_EDID_IMAGE_SIZE', 'GU_EDID_STOP', 'GU_NVGOP_VERSION', 'GU_NVGOP_IMAGE_SIZE', 'GU_NVGOP_STOP',
+                   'GU_EDID_TEXT_BYTES', 'GU_EDID_TEXT_SHA256', 'GU_NVGOP_TEXT_BYTES', 'GU_NVGOP_TEXT_SHA256')
+
+
+def wrapper_defines(path):
+    """Local two-card board: wrapper-only defines from the display card's generated header."""
+    text = Path(path).read_text().replace('\\\n', '')
+    if not re.search(r'^#define GU_LOCAL_PROFILE_GENERATOR [0-9]+$', text, re.M) or 'GU_LOCAL_CHILD_ONLY' in text:
+        fail('GU_LOCAL_CHILD_ONLY must name a generated display-card profile-local.h')
+    found = dict(re.findall(r'^#define (GU_[A-Z0-9_]+) (.+)$', text, re.M))
+    out = [(k, found[k].strip()) for k in WRAPPER_DEFINES if k in found]
+    for k in ('GU_NO_EDID_DRIVER', 'GU_LOCAL_CONSOLE_AGGREGATE', 'GU_LOCAL_CHILD_COUNT', 'GU_RTX_PATH_BYTES', 'GU_NVGOP_TEXT_SHA256'):
+        if k not in found:
+            fail(f'display-card profile has no {k}')
+    if found['GU_LOCAL_CONSOLE_AGGREGATE'] != '0':
+        fail('child-only profiles support a non-aggregate display card only')
+    return [(k, ('\\\n  ' + v) if k == 'GU_RTX_PATH_BYTES' else v) for k, v in out]
+
+
+def child_only_result(diag, raw, text, blocks, rtx_pci, igpu, words, board, subsystem, segment, target_bus,
+                      bar0, memory, chip, prom, plm, g1, g2, g3, wpr2, ss0, ss1):
+    """Second card with no display: its own firmware GOP driver may hold PciIo BY_DRIVER, nothing else."""
+    pci_path = path_of(blocks[rtx_pci]['raw'])
+    if not pci_path:
+        fail('RTX PCI handle has no device path')
+    pci_path = pci_path[:-4]
+    if [h for h, b in blocks.items() if GOP in b['protocols'] and (path_of(b['raw']) or b'').startswith(pci_path)]:
+        fail('child-only: the card must have no GOP (it is not a display device)')
+    active = [(p, a, c, attrs, n) for p, a, c, attrs, n in blocks[rtx_pci]['edges'] if attrs not in (1, 2, 4)]
+    if len(active) != 1 or active[0][0] != PCI_IO or active[0][3] != BY_DRIVER or active[0][2] != rtx_pci or active[0][4] != 1:
+        fail('child-only: expected exactly one BY_DRIVER PciIo opener and no other active opens on the card')
+    wrapper = wrapper_defines(os.environ['GU_LOCAL_CHILD_ONLY'])
+    w = dict(wrapper)
+    defines = [
+        ('GU_BOARD_ID', f'0x{board:08x}U'),
+        ('GU_BOARD_SUBSYSTEM', f'0x{subsystem:08x}U'),
+        ('GU_TARGET_SEGMENT', f'0x{segment:x}U'),
+        ('GU_TARGET_BUS', f'0x{target_bus:x}U'),
+        ('GU_NO_EDID_DRIVER', w['GU_NO_EDID_DRIVER']),
+        ('GU_LOCAL_CONSOLE_AGGREGATE', '0'),
+        ('GU_LOCAL_CHILD_COUNT', w['GU_LOCAL_CHILD_COUNT']),
+        ('GU_LOCAL_CHILD_ONLY', '1'),
+        ('GU_LOCAL_CHILD_RELEASE', '1'),
+        ('GU_BAR0_BASE', f'0x{bar0:08x}ULL'),
+        ('GU_BAR0_END', f'0x{bar0 + 0xffffff:08x}ULL'),
+        ('GU_DEVICE_MEMORY_SIZE', f'0x{memory:x}U'),
+        ('GU_CHIP_ID', f'0x{chip:08x}U'),
+        ('GU_PROM_SHA256', f'"{prom[1]}"'),
+    ] + [(k, v) for k, v in wrapper if k not in ('GU_NO_EDID_DRIVER', 'GU_LOCAL_CONSOLE_AGGREGATE', 'GU_LOCAL_CHILD_COUNT')]
+    return {
+        'capture': diag.name, 'capture_sha256': hashlib.sha256(raw).hexdigest(),
+        'config': words, 'prom_sha256': prom[1], 'igpu_id': None if igpu is None else f'{igpu:08x}', 'rtx_fb': '0x0',
+        'no_edid_driver': w['GU_NO_EDID_DRIVER'] == '1', 'segment': segment,
+        'aggregate': False, 'child_count': int(w['GU_LOCAL_CHILD_COUNT']), 'child_paths': [],
+        'cold_line': f'cold state: chip={gu_hex(chip)} plm={gu_hex(plm)} gfw={gu_hex(g1)}/{gu_hex(g2)}/{gu_hex(g3)} '
+                     f'WPR2_HI={gu_hex(wpr2)} SS0={gu_hex(ss0)} SS1={gu_hex(ss1)}',
+        'observed_line': f'cold observed: chip={gu_hex(chip)} memory={gu_hex(memory)} SS0={gu_hex(ss0)} SS1={gu_hex(ss1)}',
+        'defines': defines, 'code': None, 'child_only': True,
+    }
+
 
 def locate_fwsec(locator, prom_path, prom_bytes):
     """Run the production VBIOS parser (fwsec-locate) on exactly these PROM bytes."""
@@ -747,7 +821,7 @@ def generate(capture_dir, locator, envelope):
         'Captures': sources, 'Replay': {'Capture': latest['capture'], 'RtxId': board, 'IgpuId': latest['igpu_id'], 'RtxFramebuffer': latest['rtx_fb'],
                    'NoEdidDriver': latest['no_edid_driver'], 'Aggregate': latest['aggregate'], 'ChildCount': latest['child_count'],
                    'Segment': latest['segment']},
-        'Fwsec': fw, 'Code': latest['code'], 'HardwareTested': False,
+        'Fwsec': fw, 'Code': latest['code'], 'HardwareTested': False, 'ChildOnly': bool(latest.get('child_only')),
         'Fixtures': {k: hashlib.sha256(v).hexdigest() for k, v in fixtures.items()},
     }
     return text, report, fixtures

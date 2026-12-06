@@ -258,7 +258,16 @@ static EFI_STATUS FindTarget(VOID) {
     status=Gu.bs->HandleProtocol(handles[i],&PciGuid,(VOID **)&pci);
     if(!EFI_ERROR(status) && pci)status=pci->Pci.Read(pci,EfiPciIoWidthUint32,0,1,&id);
     if(EFI_ERROR(status) || !pci){GuLog("PCI scan failed: index=%zu status=%#llx\n",(size_t)i,(unsigned long long)status);status=EFI_DEVICE_ERROR;break;}
-    if(id==GU_BOARD_ID){found++;Gu.handle=handles[i];Gu.pci=pci;}
+    if(id!=GU_BOARD_ID)continue;
+    /* Local two-card board (2026-12-03): same device ID on two buses. Only the
+       card at the profile's exact location is a target; a location error refuses. */
+    {UINTN s=~(UINTN)0,b=s,d=s,f=s;
+     if(!pci->GetLocation){status=EFI_DEVICE_ERROR;break;}
+     status=pci->GetLocation(pci,&s,&b,&d,&f);
+     if(EFI_ERROR(status)){GuLog("PCI location failed: index=%zu status=%#llx\n",(size_t)i,(unsigned long long)status);status=EFI_DEVICE_ERROR;break;}
+     GuLog("PCI board-id match: index=%zu bdf=%zu:%zu:%zu.%zu\n",(size_t)i,(size_t)s,(size_t)b,(size_t)d,(size_t)f);
+     if(s!=GU_TARGET_SEGMENT || b!=GU_TARGET_BUS || d || f)continue;}
+    found++;Gu.handle=handles[i];Gu.pci=pci;
   }
   GuFree(handles);GuLog("PCI target matches=%zu status=%#llx\n",(size_t)found,(unsigned long long)status);
   if(EFI_ERROR(status) || found!=1)return EFI_UNSUPPORTED;
@@ -368,7 +377,12 @@ static EFI_STATUS Arm(VOID) {
 #if !defined(GU_INTERNAL_BOOT) || !defined(GU_ENTRY_LATCHED_SS1_FULL)
 #error Automatic boot requires the exact internal full profile
 #endif
+#ifdef GU_LOCAL_CHILD_RELEASE
+  /* Either already exclusive, or exactly one pending firmware driver to release. */
+  if(Gu.owned==(PendingOwner.agent!=NULL) || !Gu.prom_verified)return EFI_ACCESS_DENIED;
+#else
   if(!Gu.owned || !Gu.prom_verified || PendingOwner.agent)return EFI_ACCESS_DENIED;
+#endif
   if(!Table->ConIn || !Table->ConIn->Reset || !Table->ConIn->ReadKeyStroke || !Gu.bs->Stall)return EFI_UNSUPPORTED;
   EFI_STATUS status=Table->ConIn->Reset(Table->ConIn,FALSE);if(status!=EFI_SUCCESS)return status;
   GuLogText("AUTOMATIC INTERNAL UNLOCK: Esc within 3 seconds cancels. No U required. One guarded attempt only.\n");
@@ -384,7 +398,11 @@ static EFI_STATUS Arm(VOID) {
     status=Gu.bs->Stall(100000);if(status!=EFI_SUCCESS)return status;
     Gu.ticks+=100000;
   }
+#ifdef GU_LOCAL_CHILD_RELEASE
+  return GuLogReady() && Gu.profile_verified && Gu.owned!=(PendingOwner.agent!=NULL) && Gu.prom_verified && Gu.display_ok && !Gu.fault?EFI_SUCCESS:EFI_ACCESS_DENIED;
+#else
   return GuLogReady() && Gu.profile_verified && Gu.owned && Gu.prom_verified && Gu.display_ok && !Gu.fault && !PendingOwner.agent?EFI_SUCCESS:EFI_ACCESS_DENIED;
+#endif
 #else
   if(!Table->ConIn || !Table->ConIn->Reset || !Table->ConIn->ReadKeyStroke)return EFI_UNSUPPORTED;
   EFI_STATUS status=Table->ConIn->Reset(Table->ConIn,FALSE);if(EFI_ERROR(status))return status;
@@ -476,7 +494,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   if(EFI_ERROR(status))goto finish;
 #endif
   Stage="ownership";status=GuClaimController();
-#ifndef GU_AUTOMATIC_BOOT
+#if !defined(GU_AUTOMATIC_BOOT) || defined(GU_LOCAL_CHILD_RELEASE)
   if(status==EFI_ACCESS_DENIED) {
     status=GuFindReleaseOwner(St,&PendingOwner,TRUE);
     if(!EFI_ERROR(status))GuLogText("Exclusive ownership deferred until manual U and explicit driver release.\n");

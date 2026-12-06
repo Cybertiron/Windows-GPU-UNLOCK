@@ -45,6 +45,14 @@ int main(int argc,char **argv) {
   memcpy(originals,GuAssets,sizeof(originals));
   for(int mode=0;mode<=14;mode++) {
     AutoSetup(mode);EFI_STATUS result=run_app();
+#ifdef GU_LOCAL_CHILD_RELEASE
+    if(mode==10) {
+      CHECK(result==EFI_SUCCESS && AutoReads==30 && !key_sent && key_reset && disconnect_calls==1);
+      CHECK(fake.flrs==1 && registers[SS0/4]==0x88888888 && registers[SS1/4]==8);
+      CHECK(Gu.quiesced && !halted && !Gu.allocations && !fake.pool_live);
+      dispose_host_fixture();continue;
+    }
+#endif
     if(!mode) {
       CHECK(result==EFI_SUCCESS && AutoReads==30 && !key_sent && key_reset);
       CHECK(fake.flrs==1 && fake.gsp_starts==1 && fake.sec2_starts==1 && registers[SS0/4]==0x88888888 && registers[SS1/4]==8);

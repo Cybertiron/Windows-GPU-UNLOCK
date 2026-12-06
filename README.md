@@ -1,5 +1,9 @@
 # Windows GPU UNLOCK
 
+> **Fork note:** branch `two-card-windows` holds an unofficial local build that unlocks two RTX 3090
+> cards in one boot on Windows. See [LOCAL-TWO-CARD.md](LOCAL-TWO-CARD.md). Everything else below is
+> the upstream README.
+
 **English** | [한국어](README.ko.md)
 
 Contributor tooling: [entry-point inventory and cleanup proposal](docs/ENTRYPOINT-PLAN.en.md).

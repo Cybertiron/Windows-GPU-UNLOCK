@@ -49,8 +49,11 @@ foreach($test in @('test_probe_records.py','test_local_topology.py','test_gpu_pa
 }
 & $Python -I (Join-Path $PSScriptRoot 'test_gpu_path_contract.py') --clang $Clang --output (Join-Path $PSScriptRoot ('build/path-contract-'+[Guid]::NewGuid().ToString('N')))
 if($LASTEXITCODE -ne 0){throw 'Native/Python GPU path contract comparison failed'}
+if($hw.ChildOnly){$results['generator refusals']=[ordered]@{Exit=0;Expected=0;Skipped='child-only profile: display-card refusal cases do not apply'}}
+else {
 & $Python -I (Join-Path $PSScriptRoot 'test_make_profile.py') (Join-Path $local 'capture') (Build-GuFwsecLocate $repo $Clang)
 if($LASTEXITCODE -ne 0){throw 'Generator refusal tests failed'};$results['generator refusals']=[ordered]@{Exit=0;Expected=0}
+}
 
 $unlock=Join-Path $repo 'internal-boot/unlock'
 Push-Location -LiteralPath $unlock
@@ -76,6 +79,7 @@ try {
 } finally {Pop-Location}
 
 $boot=Join-Path $repo 'internal-boot/boot'
+if(!$hw.ChildOnly){
 Push-Location -LiteralPath $boot
 try {
  $r=$report.Replay
@@ -128,6 +132,7 @@ try {
   }
   Run-Job $releaseName ($w+$profile+$releaseExtra+@('-DGU_HEADLESS_RESEARCH','-DGU_SINGLE_RTX_CONSOLE','-DGU_FULL_UNLOCK','-DGU_AUTOMATIC_BOOT',$releaseSource,'console-flow.c','../unlock/checks.c','../unlock/sha256.c','-o','build/release/test-release-local.exe')) $releaseArgs
 } finally {Pop-Location}
+}
 
 # Transaction stage: production app + vendor unlock core against this card's real PROM and
 # the five stock assets, every EFI and MMIO effect simulated.
@@ -149,7 +154,7 @@ try {
 if((Get-LocalTreeDigest $repo) -ne $tree -or (Get-LocalProfile $repo).HeaderSha256 -ne $hw.HeaderSha256){throw 'Sources or profile changed while the tests ran; rerun'}
 if((Get-GuSha256 (Join-Path $local 'profile.json')) -cne $reportSha){throw 'Profile report changed during tests'}
 Assert-LocalFixtures $repo $report.Fixtures
-$expectedJobs=Get-LocalExpectedJobs $hw.NoEdidDriver $hw.ConsoleAggregate
+$expectedJobs=Get-LocalExpectedJobs $hw.NoEdidDriver $hw.ConsoleAggregate $hw.ChildOnly
 Assert-LocalKeys $results @($expectedJobs.Keys) 'Completed host jobs'
 foreach($jobName in $expectedJobs.Keys){if($results[$jobName].Exit -ne $expectedJobs[$jobName] -or $results[$jobName].Expected -ne $expectedJobs[$jobName]){throw 'Host result mismatch'}}
 [ordered]@{Format=2;AllPassed=$true;HardwareAccess=$false;ProfileName=$hw.Name;HeaderSha256=$hw.HeaderSha256;PromSha256=$hw.Prom;

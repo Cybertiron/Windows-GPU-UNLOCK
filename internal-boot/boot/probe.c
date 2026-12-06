@@ -54,6 +54,9 @@ VOID Problem(CAPTURE *c,const char *where,EFI_STATUS s);
 #if !defined(GU_DIAGNOSTIC_ONLY) || !defined(GU_DIAGNOSTIC_PROBE) || defined(GU_FULL_UNLOCK) || defined(GU_EXPERIMENTAL_3090)
 #error GU_PROBE_GENERIC is a read-only diagnostic build only
 #endif
+#if defined(GU_PROBE_MULTI_NVIDIA) && defined(GU_PROBE_AUTO_BUS)
+#error GU_PROBE_MULTI_NVIDIA needs an explicit GU_PROBE_BUS
+#endif
 static BOOLEAN ProbeTarget(EFI_PCI_IO_PROTOCOL *io,UINT32 id) {
   UINT32 cls=0;
   return (id&0xffffU)==0x10deU && io->Pci.Read(io,EfiPciIoWidthUint32,8,1,&cls)==EFI_SUCCESS && (cls>>24)==3;
@@ -368,6 +371,11 @@ EFI_STATUS GuProbeGpu(EFI_SYSTEM_TABLE *t,CAPTURE *c) {
     if((id&0xffffU)!=0x10deU)continue;
     if(io->Pci.Read(io,EfiPciIoWidthUint32,8,1,&cls)!=EFI_SUCCESS){inventoryOk=FALSE;continue;}
     if((cls>>24)!=3)continue;
+#ifdef GU_PROBE_MULTI_NVIDIA
+    {UINTN s2=0,b2=0,d2=0,f2=0;
+     if(!io->GetLocation || io->GetLocation(io,&s2,&b2,&d2,&f2)!=EFI_SUCCESS){inventoryOk=FALSE;continue;}
+     if(b2!=GU_PROBE_BUS)continue;}
+#endif
     candidates++;
 #ifdef GU_PROBE_GENERIC
     UINTN seg=0,bus=0,dev=0,fun=0;
@@ -388,6 +396,10 @@ EFI_STATUS GuProbeGpu(EFI_SYSTEM_TABLE *t,CAPTURE *c) {
     if(!io->Pci.Read || !io->GetLocation){Problem(c,"pci-methods",EFI_UNSUPPORTED);continue;}
     if(io->Pci.Read(io,EfiPciIoWidthUint32,0,1,&id)!=EFI_SUCCESS)continue;
     if(!ProbeTarget(io,id))continue;
+#ifdef GU_PROBE_MULTI_NVIDIA
+    {UINTN s2=0,b2=0,d2=0,f2=0;
+     if(io->GetLocation(io,&s2,&b2,&d2,&f2)!=EFI_SUCCESS || b2!=GU_PROBE_BUS)continue;}
+#endif
     found++;
     UINTN seg=0,bus=0,dev=0,fun=0;
     EFI_STATUS locationStatus=io->GetLocation(io,&seg,&bus,&dev,&fun);

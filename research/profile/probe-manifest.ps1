@@ -25,6 +25,10 @@ function Assert-GuGenericProbeManifest([string]$Repo,$Manifest,[string]$Efi) {
         ($Manifest.TargetBus -is [int] -or $Manifest.TargetBus -is [long]) -and $Manifest.TargetBus -ge 1 -and $Manifest.TargetBus -le 255){
   $defines+=('-DGU_PROBE_BUS=0x{0:x}U' -f [int]$Manifest.TargetBus)
  }else{throw 'Generic probe bus metadata is invalid'}
+ if($Manifest.MultiNvidia -eq $true){
+  if($Manifest.ProbeBusMode -cne 'explicit'){throw 'GU_PROBE_MULTI_NVIDIA needs an explicit bus'}
+  $defines+='-DGU_PROBE_MULTI_NVIDIA'
+ }
  if(@($Manifest.Defines).Count -ne $defines.Count){throw 'Generic probe define set is incomplete'}
  foreach($define in $defines){if(@($Manifest.Defines | Where-Object {$_ -is [string] -and $_ -ceq $define}).Count -ne 1){throw 'Generic probe define set is invalid'}}
  $expected=@(Get-GuGenericProbeFiles);$rows=@($Manifest.Sources)

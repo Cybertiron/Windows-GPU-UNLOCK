@@ -50,6 +50,16 @@ static EFI_HANDLE Self,OwnDevice,WindowsImage;
 #ifndef GU_DIAGNOSTIC_ONLY
 static EFI_HANDLE UnlockImage;
 #endif
+#ifdef GU_LOCAL_SECOND_CHILD
+/* Local (not upstream, 2026-12-03): two-card board. A second exact-card child
+ * (other bus, no display) is hash-pinned here and started after the first child
+ * returned success. Its result never stops Windows: a child that cannot return
+ * from a proven-safe state halts itself instead of returning. */
+#if !defined(GU_HEADLESS_RESEARCH) || !defined(GU_FULL_UNLOCK) || !defined(GU_UNLOCK2_SHA256) || !defined(GU_UNLOCK2_BYTES)
+#error GU_LOCAL_SECOND_CHILD needs the headless full build and a second child contract
+#endif
+static EFI_HANDLE UnlockImage2;
+#endif
 static EFI_FILE_PROTOCOL *Root,*Log;
 /* Close each owned handle once, even when the first close fails. A failed
  * close forbids StartImage; retain the first failure for the caller. */
@@ -78,6 +88,75 @@ static VOID ScreenStatus(const char *Event,EFI_STATUS Status) {
   const char *label=" status=0x";while(*label)text[n++]=(CHAR16)*label++;
   for(int i=15;i>=0;i--)text[n++]=(CHAR16)"0123456789abcdef"[((UINT64)Status>>(i*4))&15];
   text[n++]='\r';text[n++]='\n';text[n]=0;Say(text);
+}
+#endif
+#if defined(GU_FULL_UNLOCK) && defined(GU_USB_MEDIA)
+#include <Protocol/SimpleTextInEx.h>
+/* Local stop beacon (not upstream). After the RTX display is released a stop is
+ * invisible, so report it on the stick (STOPnnnnnn.TXT) and by keyboard LEDs:
+ * Caps Lock blinks the stage, Scroll Lock blinks the low byte of the status. */
+static EFI_GUID TextInExGuid=EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID;
+static UINT32 BeaconStage=3; /* 1 final verify, 2 StartImage returned, 3 other */
+static VOID BeaconAppend(char *Text,UINTN *N,const char *S) {while(*S && *N<500)Text[(*N)++]=*S++;}
+static VOID BeaconHex(char *Text,UINTN *N,UINT64 V) {
+  for(int i=15;i>=0 && *N<500;i--)Text[(*N)++]="0123456789abcdef"[(V>>(i*4))&15];
+}
+static VOID BeaconFile(EFI_STATUS Status) {
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs=NULL;EFI_FILE_PROTOCOL *root=NULL,*file=NULL;
+  if(Table->BootServices->HandleProtocol(OwnDevice,&FsGuid,(VOID **)&fs)!=EFI_SUCCESS || !fs)return;
+  if(fs->OpenVolume(fs,&root)!=EFI_SUCCESS || !root)return;
+  for(UINTN i=0;i<1000000 && !file;i++) {
+    CHAR16 name[]=L"\\RTX3090-UNLOCK\\STOP000000.TXT";UINTN n=0;while(name[n])n++;
+    UINTN number=i;for(UINTN digit=0;digit<6;digit++){name[n-5-digit]=(CHAR16)('0'+number%10);number/=10;}
+    EFI_FILE_PROTOCOL *existing=NULL;
+    EFI_STATUS s=root->Open(root,&existing,name,EFI_FILE_MODE_READ,0);
+    if(s==EFI_SUCCESS){if(existing)existing->Close(existing);continue;}
+    if(s!=EFI_NOT_FOUND || root->Open(root,&file,name,EFI_FILE_MODE_READ|EFI_FILE_MODE_WRITE|EFI_FILE_MODE_CREATE,0)!=EFI_SUCCESS)file=NULL;
+    break;
+  }
+  if(file) {
+    char text[512];UINTN n=0;const GU_VERIFY_DIAGNOSTIC *d=GuLastVerifyDiagnostic();
+    BeaconAppend(text,&n,"stop-beacon stage=");text[n++]=(char)('0'+BeaconStage);
+    BeaconAppend(text,&n," (1=final-verify 2=StartImage-returned 3=other) status=0x");BeaconHex(text,&n,(UINT64)Status);
+    BeaconAppend(text,&n,"\r\nlast-verify stage=");BeaconAppend(text,&n,d->Stage?d->Stage:"none");
+    BeaconAppend(text,&n," status=0x");BeaconHex(text,&n,(UINT64)d->Status);
+    BeaconAppend(text,&n," config-diff=");text[n++]=(char)('0'+(d->ConfigDiff?1:0));
+    BeaconAppend(text,&n," offset=0x");BeaconHex(text,&n,d->Offset);
+    BeaconAppend(text,&n," expected=0x");BeaconHex(text,&n,d->Expected);
+    BeaconAppend(text,&n," observed=0x");BeaconHex(text,&n,d->Observed);
+    text[n++]='\r';text[n++]='\n';UINTN written=n;
+    (void)file->Write(file,&written,text);(void)file->Flush(file);
+    /* Current driver/handle graph, to diff against the pre-release capture in HLS. */
+    (void)GuCaptureGraphOnVolume(Table,file,NULL);
+    (void)file->Flush(file);(void)file->Close(file);
+  }
+  (void)root->Close(root);
+}
+static VOID BeaconLeds(EFI_KEY_TOGGLE_STATE State) {
+  EFI_HANDLE *handles=NULL;UINTN count=0;
+  if(Table->BootServices->LocateHandleBuffer(ByProtocol,&TextInExGuid,NULL,&count,&handles)!=EFI_SUCCESS)return;
+  for(UINTN i=0;i<count;i++) {
+    EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *in=NULL;EFI_KEY_TOGGLE_STATE state=State;
+    if(Table->BootServices->HandleProtocol(handles[i],&TextInExGuid,(VOID **)&in)==EFI_SUCCESS && in && in->SetState)
+      (void)in->SetState(in,&state);
+  }
+  if(handles)Table->BootServices->FreePool(handles);
+}
+static VOID BeaconBlink(EFI_KEY_TOGGLE_STATE Led,UINTN Times) {
+  for(UINTN i=0;i<Times;i++) {
+    BeaconLeds(EFI_TOGGLE_STATE_VALID|Led);(void)Table->BootServices->Stall(400000);
+    BeaconLeds(EFI_TOGGLE_STATE_VALID);(void)Table->BootServices->Stall(400000);
+  }
+}
+static VOID Beacon(EFI_STATUS Status) {
+  BeaconFile(Status);
+  UINTN code=(UINTN)((UINT64)Status&0xff);if(code>40)code=40;
+  for(;;) {
+    BeaconBlink(EFI_CAPS_LOCK_ACTIVE,BeaconStage);(void)Table->BootServices->Stall(1500000);
+    if(code)BeaconBlink(EFI_SCROLL_LOCK_ACTIVE,code);
+    else {BeaconLeds(EFI_TOGGLE_STATE_VALID|EFI_SCROLL_LOCK_ACTIVE);(void)Table->BootServices->Stall(3000000);BeaconLeds(EFI_TOGGLE_STATE_VALID);}
+    (void)Table->BootServices->Stall(4000000);
+  }
 }
 #endif
 static VOID Stop(VOID) {
@@ -180,6 +259,38 @@ static EFI_STATUS Record(VOID *Context,const char *Event,EFI_STATUS Status) {
   return Log->Flush(Log);
 }
 #ifndef GU_DIAGNOSTIC_ONLY
+#ifdef GU_LOCAL_SECOND_CHILD
+static EFI_STATUS LoadChild2(VOID) {
+  EFI_FILE_PROTOCOL *file=NULL;
+  EFI_STATUS s=Root->Open(Root,&file,L"\\EFI\\WindowsGPUUnlock\\UNLOCK-HEADLESS-2.EFI",EFI_FILE_MODE_READ,0);
+  if(s!=EFI_SUCCESS || !file)return EFI_NOT_FOUND;
+  union {EFI_FILE_INFO info;UINT8 bytes[512];} metadata;UINTN bytes=sizeof(metadata);
+  s=file->GetInfo(file,&InfoGuid,&bytes,&metadata);
+  UINT8 *data=NULL;
+  if(s==EFI_SUCCESS && (bytes<sizeof(EFI_FILE_INFO) || bytes>sizeof(metadata) ||
+     metadata.info.Size<sizeof(EFI_FILE_INFO) || metadata.info.Size>bytes ||
+     metadata.info.FileSize!=GU_UNLOCK2_BYTES || (metadata.info.Attribute&EFI_FILE_DIRECTORY)))s=EFI_BAD_BUFFER_SIZE;
+  if(s==EFI_SUCCESS)s=Table->BootServices->AllocatePool(EfiBootServicesData,GU_UNLOCK2_BYTES,(VOID **)&data);
+  if(s==EFI_SUCCESS && !data)s=EFI_OUT_OF_RESOURCES;
+  if(s==EFI_SUCCESS) {
+    bytes=GU_UNLOCK2_BYTES;s=file->Read(file,&bytes,data);
+    if(s==EFI_SUCCESS && bytes!=GU_UNLOCK2_BYTES)s=EFI_END_OF_FILE;
+  }
+  EFI_STATUS closed=file->Close(file);if(s==EFI_SUCCESS)s=closed;
+  if(s==EFI_SUCCESS && !GuHashMatches(data,GU_UNLOCK2_BYTES,GU_UNLOCK2_SHA256))s=EFI_CRC_ERROR;
+  EFI_DEVICE_PATH_PROTOCOL *path=NULL;
+  if(s==EFI_SUCCESS)s=FilePath(OwnDevice,L"\\EFI\\WindowsGPUUnlock\\UNLOCK-HEADLESS-2.EFI",&path);
+  /* Execute the verified in-memory bytes; never re-open between hash and load. */
+  if(s==EFI_SUCCESS)s=Table->BootServices->LoadImage(FALSE,Self,path,data,GU_UNLOCK2_BYTES,&UnlockImage2);
+  if(path)Table->BootServices->FreePool(path);
+  if(data)Table->BootServices->FreePool(data);
+  if(s!=EFI_SUCCESS)return s;
+  EFI_LOADED_IMAGE_PROTOCOL *loaded=NULL;
+  s=Table->BootServices->HandleProtocol(UnlockImage2,&LoadedGuid,(VOID **)&loaded);
+  if(s!=EFI_SUCCESS || !loaded || loaded->DeviceHandle!=OwnDevice)return EFI_COMPROMISED_DATA;
+  return EFI_SUCCESS;
+}
+#endif
 static EFI_STATUS LoadUnlock(VOID) {
   EFI_FILE_PROTOCOL *file=NULL;
 #ifdef GU_HEADLESS_RESEARCH
@@ -230,7 +341,13 @@ static EFI_STATUS Prepare(VOID *Context) {
      volume is the device this image was loaded from, and it must be USB. */
   EFI_DEVICE_PATH_PROTOCOL *ownPath=NULL;BOOLEAN usb=FALSE;
   EFI_STATUS s=PathFor(OwnDevice,&ownPath);
+#ifdef GU_USB_MEDIA
+  /* Local: or the one configured internal partition (platform-config.h). */
+  if(s!=EFI_SUCCESS || !GuInspectPath(ownPath,NULL,NULL,&usb,NULL) ||
+     (!usb && !GuPathIsPartition(ownPath,&GuInternalPartition)))return EFI_COMPROMISED_DATA;
+#else
   if(s!=EFI_SUCCESS || !GuInspectPath(ownPath,NULL,NULL,&usb,NULL) || !usb)return EFI_COMPROMISED_DATA;
+#endif
   own=OwnDevice;
 #else
   EFI_STATUS s=FindPartition(&GuInternalPartition,&own);
@@ -242,6 +359,10 @@ static EFI_STATUS Prepare(VOID *Context) {
   s=Record(NULL,"internal-handoff-v1",EFI_SUCCESS);if(s!=EFI_SUCCESS)return s;
 #ifndef GU_DIAGNOSTIC_ONLY
   s=LoadUnlock();if(s!=EFI_SUCCESS)return s;
+#ifdef GU_LOCAL_SECOND_CHILD
+  s=LoadChild2();if(Record(NULL,"second-child-load",s)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+  if(s!=EFI_SUCCESS)return s;
+#endif
 #endif
   EFI_DEVICE_PATH_PROTOCOL *path=NULL;
   s=FilePath(windows,L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi",&path);
@@ -270,7 +391,16 @@ static EFI_STATUS Select(VOID *Context,BOOLEAN *Skip) {
 #endif
 static EFI_STATUS Unlock(VOID *Context) {
   (void)Context;
+#ifdef GU_LOCAL_SECOND_CHILD
+  EFI_STATUS first=Table->BootServices->StartImage(UnlockImage,NULL,NULL);
+  if(first!=EFI_SUCCESS)return first;
+  EFI_STATUS r=Record(NULL,"first-unlock-return",first);if(r!=EFI_SUCCESS)return r;
+  EFI_STATUS second=Table->BootServices->StartImage(UnlockImage2,NULL,NULL);
+  r=Record(NULL,"second-unlock-return",second);if(r!=EFI_SUCCESS)return r;
+  return EFI_SUCCESS;
+#else
   return Table->BootServices->StartImage(UnlockImage,NULL,NULL);
+#endif
 }
 #endif
 #ifdef GU_FULL_UNLOCK
@@ -336,7 +466,15 @@ static EFI_STATUS ReportVerification(EFI_STATUS s) {
 }
 static EFI_STATUS FullWindows(VOID *Context) {
   (void)Context;Say(L"Unlock returned success. Checking Windows handoff, no reset.\r\n");
+#ifdef GU_USB_MEDIA
+  /* Local: let a monitor USB hub drop (display standby) before the checks and
+   * StartImage, so it does not vanish while Windows Boot Manager starts. */
+  EFI_STATUS s=Record(NULL,"usb-settle-wait-30s",EFI_SUCCESS);if(s!=EFI_SUCCESS)return s;
+  for(UINTN i=0;i<30;i++)(void)Table->BootServices->Stall(1000000);
+  s=Record(NULL,"windows-preclose-verify-begin",EFI_SUCCESS);if(s!=EFI_SUCCESS)return s;
+#else
   EFI_STATUS s=Record(NULL,"windows-preclose-verify-begin",EFI_SUCCESS);if(s!=EFI_SUCCESS)return s;
+#endif
   s=GuVerifyReleased(Table,FALSE);
   s=ReportVerification(s);if(s!=EFI_SUCCESS)return s;
   s=Record(NULL,"windows-close-files-next-then-final-verify-and-StartImage",EFI_SUCCESS);if(s!=EFI_SUCCESS)return s;
@@ -345,8 +483,14 @@ static EFI_STATUS FullWindows(VOID *Context) {
   ScreenStatus("windows-close-log",logStatus);
   ScreenStatus("windows-close-root",rootStatus);if(s!=EFI_SUCCESS)return s;
   Say(L"Final fresh verification, then Windows StartImage. Failures below identify the stopping stage.\r\n");
+#ifdef GU_USB_MEDIA
+  BeaconStage=1;
+#endif
   s=GuVerifyReleased(Table,FALSE);
   if(s!=EFI_SUCCESS){ScreenStatus("windows-final-verify",s);return ReportVerification(s);}
+#ifdef GU_USB_MEDIA
+  BeaconStage=2;
+#endif
   /* No file/console IO between the final graph check and StartImage. */
   s=Table->BootServices->StartImage(WindowsImage,NULL,NULL);
   ScreenStatus("windows-StartImage-returned",s);return s;
@@ -444,6 +588,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
     Say(L"Nothing was changed. Returning to the firmware boot order.\r\n");
     return s==EFI_SUCCESS || s==EFI_ABORTED?EFI_NOT_STARTED:s;
   }
+  Beacon(s);
 #endif
 #if defined(GU_DIAGNOSTIC_ONLY) && defined(GU_USB_MEDIA)
   /* Observation stick: this image never releases a driver or writes GPU state,

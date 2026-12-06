@@ -4,7 +4,7 @@
 #include "../../boot/media.h"
 static UINT8 Media[46];static int Case,Reads,Outputs;
 #ifdef GU_USB_MEDIA
-static BOOLEAN UseInternalMedia;
+static BOOLEAN UseInternalMedia,UseOtherInternal;
 #endif
 static BOOLEAN LatePending,LateDelivered,LatePhysical;
 static EFI_GUID TextGuid=EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL_GUID,InputGuid=EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID;
@@ -72,6 +72,7 @@ static VOID HeadSetup(int mode) {
 #ifdef GU_USB_MEDIA
   /* USB build: the child volume is a USB device path (UsbPath requires one USB node). */
   if(!UseInternalMedia){memset(Media,0,sizeof(Media));memcpy(Media,(UINT8[]){3,5,6,0,1,0,127,255,4,0},10);}
+  if(UseInternalMedia && UseOtherInternal)Media[24]^=0xff; /* a different partition GUID */
 #endif
   st.ConsoleInHandle=st.StandardErrorHandle=st.ConsoleOutHandle=H(6);st.StdErr=&conout;conin.WaitForKey=(VOID *)43;
   conout.OutputString=HeadOutput;conin.ReadKeyStroke=HeadKey;
@@ -93,10 +94,13 @@ int main(int argc,char **argv) {
     CHECK(!Outputs && !disconnect_calls);dispose_host_fixture();
   }
 #ifdef GU_USB_MEDIA
-  /* A USB build loaded from an internal partition must refuse before any hardware effect. */
-  UseInternalMedia=TRUE;HeadSetup(0);EFI_STATUS internal=run_app();UseInternalMedia=FALSE;
-  CHECK(internal!=EFI_SUCCESS && !Gu.started && !fake.mmio_writes && !fake.master_enables && !fake.flrs);dispose_host_fixture();
-  puts("PASS USB media: USB child volume accepted; internal-partition child volume refused");
+  /* Local policy: the one configured internal partition (platform-config.h) is accepted like
+   * the USB stick; any other internal partition must refuse before any hardware effect. */
+  UseInternalMedia=TRUE;HeadSetup(0);EFI_STATUS internal=run_app();
+  CHECK(internal==EFI_SUCCESS && fake.flrs==1 && registers[SS0/4]==0x88888888 && registers[SS1/4]==8);dispose_host_fixture();
+  UseOtherInternal=TRUE;HeadSetup(0);EFI_STATUS other=run_app();UseInternalMedia=UseOtherInternal=FALSE;
+  CHECK(other!=EFI_SUCCESS && !Gu.started && !fake.mmio_writes && !fake.master_enables && !fake.flrs);dispose_host_fixture();
+  puts("PASS USB media: USB and configured internal child volume accepted; other internal partition refused");
 #endif
   puts("PASS headless real app/core: zero-GOP and virtual-only success; physical/invalid GOP, late input/log mutation, Esc, file warning/failure and owner warning blocked; console calls zero");return 0;
 }

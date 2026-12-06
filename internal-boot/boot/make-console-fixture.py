@@ -5,6 +5,7 @@ The source log stays private/local; it is not copied into tracked source.
 """
 import hashlib
 import importlib.util
+import os
 import re
 import sys
 import uuid
@@ -64,8 +65,17 @@ if no_edid_driver and not single:
 EDID_DISCOVERED = '1c0c34f6-d380-41fa-a049-8ad06c1a66aa'
 if no_edid_driver and any(str(e[3]) == EDID_DISCOVERED for e in edges):
     raise ValueError('--no-edid-driver was given but the graph has an active EdidDiscovered owner')
+def _rtx_pci(b):
+    """The RTX PCI handle; on a local two-card board (GU_LOCAL_MULTI_NVIDIA=1) the one at the probe-target bus."""
+    if f'pci config-dwords={rtx_id}' not in b:
+        return False
+    if os.environ.get('GU_LOCAL_MULTI_NVIDIA') != '1':
+        return True
+    target = re.search(r'^probe-target seg=0x[0-9a-f]+ bus=0x([0-9a-f]+)', text, re.M)
+    where = re.search(r'^pci location-status=0x0+ segment=0x[0-9a-f]+ bus=0x([0-9a-f]+) ', b, re.M)
+    return bool(target and where and int(target[1], 16) == int(where[1], 16))
 roles = {
-    'RtxPci': one(lambda b: f'pci config-dwords={rtx_id}' in b),
+    'RtxPci': one(_rtx_pci),
     # Without an integrated GPU the replay has no second adapter. The legacy two-adapter test
     # code that test_r2.c includes still names this handle, so give it an ordinal that exists in
     # no graph block; the single-RTX scenarios never reach it.
