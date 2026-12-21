@@ -30,6 +30,13 @@ BF16 dense matmul about 121 TFLOPS (FE) and 125 TFLOPS (Zotac), against about 71
 - **USB-tolerant final verify** (`full-release.c`, `handoff.c`): ignores UsbIo/Usb2Hc edges and
   waits 30 s for USB to settle. Root cause on this machine: the monitor's USB hub drops out when
   the display is released, which changed the UEFI driver graph and failed the verify.
+- **USB-tolerant child graph check** (`headless-policy.h`, `GU_USB_MEDIA` builds only): the
+  child's own pre-transaction graph check (`GuHeadlessCheck`) now skips the same USB edges
+  (UsbIo/Usb2Hc edges and every edge on a handle carrying UsbIo). Without it, the second card's
+  child failed with `FINAL status=0x8000000000000006 stage=final-cold attempted=0` whenever the
+  monitor USB hub was plugged in: the hub vanished while that child ran, after the first card
+  had released the display, and the child stopped before any write (black screen until power off).
+  GPU-handle and console checks are unchanged; a GPU handle carrying UsbIo is rejected.
 - **Internal FAT32 partition** instead of a USB stick (`app_io.c`, `handoff.c`,
   `research/headless/build-usb.ps1`). The partition GUID is read from the untracked file
   `internal-boot/boot/local-internal-partition.txt`.

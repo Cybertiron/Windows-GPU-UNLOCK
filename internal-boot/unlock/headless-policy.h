@@ -21,6 +21,14 @@ static BOOLEAN GuHeadlessBytes(const VOID *a,const VOID *b,UINTN n) {
   const UINT8 *x=a,*y=b;for(UINTN i=0;i<n;i++)if(x[i]!=y[i])return FALSE;return TRUE;
 }
 static BOOLEAN GuHeadlessGuid(const EFI_GUID *a,const EFI_GUID *b){return GuHeadlessBytes(a,b,sizeof(*a));}
+#ifdef GU_USB_MEDIA
+/* Local (not upstream), same rule as the wrapper's full-release.c UsbEdge: a monitor's USB hub
+   powers down once the RTX display is released, so its UsbIo children vanish mid-run. USB edges
+   are not GPU/console state: skip UsbIo/Usb2Hc edges and every edge on a handle carrying UsbIo.
+   The GPU handle never carries UsbIo, and the console is still checked by pointer/bytes above. */
+static const EFI_GUID GuHeadlessUsbIo={0x2b2f68d6,0x0cd2,0x44cf,{0x8e,0x8b,0xbb,0xa2,0x0b,0x1b,0x5b,0x75}};
+static const EFI_GUID GuHeadlessUsb2Hc={0x3e745226,0x9818,0x45b6,{0xa2,0xac,0xd7,0xcd,0x0e,0x8b,0xa2,0xbc}};
+#endif
 static EFI_STATUS GuHeadlessSnapshot(GU_HEADLESS_GRAPH *g) {
   EFI_GUID pci=EFI_PCI_IO_PROTOCOL_GUID;EFI_BOOT_SERVICES *bs=Gu.bs;
   EFI_HANDLE *handles=NULL;UINTN n=0;g->count=0;
@@ -30,9 +38,20 @@ static EFI_STATUS GuHeadlessSnapshot(GU_HEADLESS_GRAPH *g) {
     EFI_GUID **protocols=NULL;UINTN np=0;
     s=bs->ProtocolsPerHandle(handles[i],&protocols,&np);
     if(s==EFI_SUCCESS && (!protocols || !np || np>256))s=EFI_BAD_BUFFER_SIZE;
+#ifdef GU_USB_MEDIA
+    BOOLEAN usbHandle=FALSE;
+    for(UINTN j=0;s==EFI_SUCCESS && j<np;j++) {
+      if(!protocols[j]){s=EFI_COMPROMISED_DATA;break;}
+      if(GuHeadlessGuid(protocols[j],&GuHeadlessUsbIo))usbHandle=TRUE;
+    }
+    if(s==EFI_SUCCESS && usbHandle && handles[i]==Gu.handle)s=EFI_COMPROMISED_DATA;
+#endif
     for(UINTN j=0;s==EFI_SUCCESS && j<np;j++) {
       EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *entries=NULL;UINTN ne=0;
       if(!protocols[j]){s=EFI_COMPROMISED_DATA;break;}
+#ifdef GU_USB_MEDIA
+      if(usbHandle || GuHeadlessGuid(protocols[j],&GuHeadlessUsbIo) || GuHeadlessGuid(protocols[j],&GuHeadlessUsb2Hc))continue;
+#endif
       s=bs->OpenProtocolInformation(handles[i],protocols[j],&entries,&ne);
       if(s==EFI_SUCCESS && (ne>512 || (ne && !entries)))s=EFI_BAD_BUFFER_SIZE;
       for(UINTN k=0;s==EFI_SUCCESS && k<ne;k++) {
