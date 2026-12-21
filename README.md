@@ -1,273 +1,98 @@
-# Windows GPU UNLOCK
+# Two RTX 3090 cards unlocked in one boot on Windows
 
-> **Fork note:** branch `two-card-windows` holds an unofficial local build that unlocks two RTX 3090
-> cards in one boot on Windows. See [LOCAL-TWO-CARD.md](LOCAL-TWO-CARD.md). Everything else below is
-> the upstream README.
+An **unofficial fork** of
+[windows-GPU-UNLOCK/Windows-GPU-UNLOCK](https://github.com/windows-GPU-UNLOCK/Windows-GPU-UNLOCK)
+that unlocks the full tensor rate of **two RTX 3090 cards in the same boot** and then starts Windows.
+Upstream generates a profile only for a machine with exactly one NVIDIA card; this fork adds the
+local changes that make two cards work, plus fixes for a monitor USB hub that broke the handoff.
 
-**English** | [한국어](README.ko.md)
+> Personal, unsupported build. It is not reviewed or endorsed by the upstream maintainers.
+> It runs before Windows and talks to the GPUs directly: use it at your own risk, on your own
+> hardware, and only after reading the upstream documentation.
 
-Contributor tooling: [entry-point inventory and cleanup proposal](docs/ENTRYPOINT-PLAN.en.md).
+## Result
 
-Experimental UEFI GPU unlock and direct Windows handoff, expanded through
-community contributions.
+| Card | Slot | BF16 dense matmul, stock | BF16 after unlock |
+|---|---|---|---|
+| RTX 3090 Founders Edition (display) | CPU x16 | ~71 TFLOPS | **~121 TFLOPS** |
+| Zotac RTX 3090 (headless) | chipset x4 | ~71 TFLOPS | **~125 TFLOPS** |
 
-[![Join our Discord community](https://img.shields.io/badge/Join%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/WjKsjEqxF)
-[![View compatibility and supported configurations](https://img.shields.io/badge/Compatibility-455A64?style=for-the-badge)](docs/COMPATIBILITY.en.md)
-[![Contribute research and improvements](https://img.shields.io/badge/Contribute-37474F?style=for-the-badge&logo=github&logoColor=white)](docs/CONTRIBUTING.en.md)
+FP16 and TF32 gain about the same (+60–70 %); FP32 is unchanged. In Windows both cards read
+`SS0=0x88888888 SS1=0x00000008`. Measured with `local-tools/tensor_bench.py` (PyTorch).
 
-## Start here
+Tested machine: ASRock B550 Taichi (BIOS P2.00), Ryzen 9 5950X (no integrated GPU),
+Windows 10 22H2, NVIDIA driver 616.92. Running on every boot since 2026-12-03.
 
-**Want to find out about your PC or help report compatibility? Start with a Windows-only check.** You do not need to attempt an unlock.
+## How it works
 
-| Your goal | What to do |
-| :--- | :--- |
-| **I'm new. What information should I report?** | [Beginner guide: check your PC and share results](docs/START-HERE.en.md) |
-| **I already have capture files from my PC** | [Check those files offline](docs/START-HERE.en.md#2--check-existing-files) |
-| **I want to know which setups have worked** | [Reported setups and their limits](docs/CONFIRMED-SETUPS.en.md) |
-| **I'm ready to investigate an unlock** | [Check the exact configuration and boot route first](docs/COMPATIBILITY.en.md) |
+1. The firmware boots `BOOTX64.EFI` (the wrapper) from a small FAT32 partition on the system disk,
+   first in the boot order.
+2. The wrapper starts **child 1** for the display card, then **child 2** for the second card
+   (child 2 is pinned by its SHA-256).
+3. Each child checks its card (PCI identity, PROM hash, cold state), runs one guarded unlock
+   transaction and writes a report to the partition.
+4. The wrapper waits 30 s for USB to settle, verifies the UEFI driver graph and starts
+   Windows Boot Manager.
+5. After logon, `unlock_autotest.ps1` checks both reports, selectors and BF16 speed and shows
+   a notification.
 
-### Quick check · No reboot
+A normal Windows **restart** unlocks again. Sleep or hibernation loses the unlock.
 
-Download **Code → Download ZIP**, extract it, and open PowerShell in the extracted project folder. With Python 3.10+ installed, run:
+## Changes against upstream
 
-```powershell
-python -I .\tools\collect_compatibility.py
-```
+Based on upstream commit `88961cc`. In short:
 
-This prints hardware/driver information; it does not unlock, change settings or upload anything. **`not-assessed` and `can_unlock: false` are normal.** Remove personal details from the output, then paste the reviewed text into a [compatibility report](https://github.com/impacifist/Windows-GPU-UNLOCK/issues/new?template=compatibility.yml). Do not attach firmware or raw dumps.
+- **Two NVIDIA cards:** the probe and profile tools pick one card by PCI bus; a child-only profile
+  for the second card; the wrapper runs two children in a row.
+- **Monitor USB hub fix:** the monitor's USB hub powers down when the display is released. The
+  final verify and the children's graph checks now ignore USB edges, so a plugged-in monitor hub
+  should no longer stop the boot on a black screen (child-check part added 2026-12-21, host tests
+  pass, boot with the hub plugged in not yet confirmed).
+- **Internal FAT32 partition** instead of a USB stick.
+- **Stop beacon:** a stop after the display release writes `STOPnnnnnn.TXT` with the stage, status
+  and driver graph instead of hanging silently.
 
-> [!TIP]
-> No Python or terminal experience? The [step-by-step guide](docs/START-HERE.en.md) explains how to start, what the result means and what to share. You can also enter hardware details manually; no EFI test is required to report findings.
+Details, file by file: [LOCAL-TWO-CARD.md](LOCAL-TWO-CARD.md).
+Background, logs and the full diff: upstream issue
+[#357](https://github.com/windows-GPU-UNLOCK/Windows-GPU-UNLOCK/issues/357).
 
-## Community
+## Using it on your own machine
 
-Join our [Discord community](https://discord.gg/WjKsjEqxF) for conversations,
-work-in-progress findings, and collaborative development and research.
-Keep substantial research results, reproducible test reports, code reviews,
-and project decisions in [GitHub issues](https://github.com/impacifist/Windows-GPU-UNLOCK/issues)
-and pull requests so everyone can find and review them. Please read the
-[community rules](docs/DISCORD-RULES.en.md).
+This is not a download-and-run package. You need:
 
-## GPU support
+- your **own probe captures and local profile** for each card (made with the upstream
+  `research/profile/new-machine.ps1` flow; profiles are machine-specific and not included);
+- Secure Boot off, Fast Startup off;
+- the build tools from the upstream docs (LLVM/clang, Python).
 
-**Success reports apply to specific cards and systems, not every card of the same
-GPU model.** Check the linked motherboard, BIOS and card requirements before building.
+Helper scripts used on the tested machine are in [`local-tools/`](local-tools/) (paths are
+hard-coded, edit them first):
 
-| GPU | Current status | Details |
-|---|---|---|
-| **RTX 3060 12GB (GA104 / GA106)** | Hardware success reported; headless USB only | [GA104](docs/COMPATIBILITY.en.md#profile-4-asus-prime-b660-plus-d4--rtx-3060-12gb-headless-usb) · [GA106](docs/COMPATIBILITY.en.md#profile-5-gigabyte-h610m-h--rtx-3060-12gb-ga106-headless-usb) |
-| **RTX 3060 Ti 8GB (24c9 / GA104)** | Contributor LOCAL USB success reported; experimental automatic profile | [Exact conditions](docs/COMPATIBILITY.en.md#reported-local-profile-success) |
-| **RTX 3070 8GB (2484 / GA104)** | Contributor LOCAL USB success reported; experimental automatic profile | [Exact conditions](docs/COMPATIBILITY.en.md#reported-local-profile-success) |
-| **RTX 3070 Ti 8GB** | Hardware success reported; internal headless | [Supported configuration](docs/COMPATIBILITY.en.md#profile-2-asus-tuf-b660m-e-d4--rtx-3070-ti-aggregate-console) |
-| **RTX 3080 12GB (220a / GA102)** | Contributor USB success; narrow experimental LOCAL admission, with reported DP recovery limitation | [Exact setup and evidence](evidence/b550-3080-12gb-local/README.md) |
-| **Other RTX 3080 / RTX 3080 Ti** | Private/research success reports; not general upstream profile support | [Setup audit](docs/CONFIRMED-SETUPS.en.md) |
-| **RTX 3090 FE 24GB** | Hardware success recorded; internal headless; original B650M AMD-retained multi-display experiment | [Supported configuration](docs/COMPATIBILITY.en.md#profile-1-asus-tuf-b650m--rtx-3090-fe-original) |
-| **RTX 3090 Ti 24GB** | Hardware success reported; route depends on exact system | [X870 USB](docs/COMPATIBILITY.en.md#profile-3-gigabyte-x870-aorus-elite-wifi7--rtx-3090-ti-headless-usb) · [B660M internal](docs/COMPATIBILITY.en.md#profile-6-asus-tuf-b660m-e-d4--colorful-rtx-3090-ti-internal) |
+- `build-two-card.ps1 [-Install]`: build both children and the wrapper, run host tests,
+  install to the partition (old files are backed up);
+- `make_unlock_partition.ps1`, `install_internal_unlock.ps1`, `set_uefi_os_first.ps1`:
+  create the partition, install the EFI files, set the boot order;
+- `unlock_autotest.ps1`, `install_autotest_task.ps1`, `read_selectors.py`, `tensor_bench.py`:
+  check the result in Windows.
 
-The [compatibility guide](docs/COMPATIBILITY.en.md) lists exact build profiles and
-distinguishes maintainer tests from contributor reports. Results concern their
-recorded builds; later main-branch hardening has host/build checks, **not a new
-physical boot or recovery test**.
+**Undo:** put Windows Boot Manager first again in the BIOS boot order (or with `bcdedit`).
+The cards return to stock on the next boot.
 
-The latest tagged release, **v0.3.1, is a source-only pre-release**. This source
-tree has changes beyond that tag, including the USB route and X870 profile; those
-are not a newly published release. Build locally with your own partition GUIDs.
-Firmware assets and private, partition-specific EFI binaries are not bundled.
+## Branches and upstream
 
-[All reported working setups and profile coverage](docs/CONFIRMED-SETUPS.en.md) · [Complete issue audit](docs/ISSUE-AUDIT.en.md).
+- `two-card-windows` (default): this build.
+- `main`: upstream code from when the fork was made (not kept in sync).
+- The upstream README is kept as [README.upstream.md](README.upstream.md).
 
-## Choose the correct boot path
+All credit for the unlock itself goes to the upstream project and its contributors.
 
-| Path | Display and input | Instructions |
-|---|---|---|
-| **Internal headless** | B650M/3090 FE or B660M/3070 Ti / 3090 Ti profile; monitors on RTX; display temporarily removed; no T/U/Enter | [Internal headless guide](docs/HEADLESS.en.md) |
-| **Headless USB** | Reported RTX 3060 / 3090 Ti configurations; profile-specific wrapper and child on a FAT32 USB stick | [Headless USB guide](docs/HEADLESS-USB.en.md) |
-| Internal AMD-display manual / Auto | Original B650M profile, motherboard/iGPU display preserved; manual variant requires U | [Existing internal guide](docs/INTERNAL-BOOT.en.md) |
-| Legacy USB manual | Original AMD/iGPU display profile; U once, then Boot Override to Windows without reset | [Legacy USB guide](docs/GUIDE.en.md) |
+## License
 
-For the original B650M machine with one motherboard display and two RTX displays,
-see the opt-in [AMD-retained experiment](research/amd-retained/README.md).
-One manual boot succeeded on its recorded private build; automatic boot and the
-integrated revision still require their own physical verification.
+GPL-2.0-only, same as upstream. See [LICENSE](LICENSE) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-X870, B660-PLUS and H610M are not wired into `Configure.ps1` or `Headless.ps1`; use the USB guide.
-USB packages can also be built for the first two profiles, but their recorded
-internal boots do not validate those USB routes. The legacy USB EFI retains its
-AMD display requirement. BIOS priority `USB → Windows` alone does not implement
-direct handoff.
+## Support
 
-## Internal headless quick start
+If this saved you time, consider [**buying me a coffee**](https://buymeacoffee.com/cybertiron) — it fuels more open-source fixes and tooling. Thank you!
 
-<details>
-<summary><strong>Advanced · Exact-profile internal headless setup</strong></summary>
-
-
-**This example is for the default B650M / RTX 3090 FE profile.** For B660M,
-select `-HardwareProfile b660m-3070ti` in both configuration and build as described
-in [compatibility](docs/COMPATIBILITY.en.md). X870 uses the separate USB route.
-
-Read the [full guide and recovery procedure](docs/HEADLESS.en.md) before changing
-boot settings. Use the exact supported hardware, Secure Boot disabled, a fully
-decrypted Windows C: with BitLocker protection off, and a connected keyboard.
-The tools do not disable encryption.
-
-Preserve the **existing Windows ESP and recovery partition**. Prepare a separate
-GPT FAT32 **EFI System Partition of at least 1 GiB**, with a letter such as U:.
-Tools do not create, shrink, delete or format partitions. An ordinary FAT32 data
-partition alone is not the required ESP.
-
-You need Python 3.9+, clang/lld-link **20.1.8**, the pinned repository dependencies
-and five locally obtained [firmware assets](docs/ASSETS.en.md).
-Host integration tests additionally need MSVC/Windows SDK and private fixtures.
-
-From an administrator PowerShell in the repository root:
-
-```powershell
-# Replace the GUID and tool paths with your own values.
-.\internal-boot\Configure.ps1 -UnlockDriveLetter U `
-  -WindowsEspGuid 'YOUR-WINDOWS-ESP-GUID'
-.\research\headless\build-unlock.ps1 `
-  -Clang 'C:\TOOLS\LLVM20\bin\clang.exe' `
-  -LldLink 'C:\TOOLS\LLVM20\bin\lld-link.exe'
-
-# Stage and append a separate F8 test entry; retain existing boot priority.
-.\internal-boot\Headless.ps1 -Assets '.\assets' -Register
-```
-
-Without an action switch, `Headless.ps1 -Assets '.\assets'` only stages files.
-Configuration and build do not register a boot entry.
-
-1. Save work and fully power off. On the tested ASUS firmware, select
-   **F8 → GPU Headless UNLOCK - EXPERIMENTAL**.
-2. **Wait without T, U or Enter.** Initial Esc within five seconds skips release
-   and unlock and boots Windows directly.
-3. The screen becomes black while the RTX GOP is removed. The child attempts
-   once and the wrapper starts Windows directly. Do not reset between unlock and
-   Windows. Confirm display recovery and [measure](docs/BENCHMARK.en.md).
-4. Only after that F8 test succeeds, enable default automatic boot:
-
-   ```powershell
-   .\internal-boot\Headless.ps1 -EnableAutomatic -ConfirmedSuccess
-   ```
-
-That explicit action places headless first and Windows Boot Manager second and
-disables Windows Fast Startup. Test registration alone does not. Publishing this
-release does not change the research PC's current default boot selection.
-
-**The two Esc windows differ:** initial wrapper Esc boots Windows without release;
-the later three-second child Esc window is after release and cancels into a stop.
-It does not restore the display or continue to Windows. On failure or if Windows
-does not return, fully power off and choose **F8 → Windows Boot Manager**.
-
-```powershell
-.\internal-boot\Headless.ps1 -RestoreWindowsFirst
-```
-
-Windows-first recovery is independent of experimental EFI/build artifacts and
-still works without saved state. Restoring the prior Fast Startup setting needs
-that state; retain it and backups. [Recovery details](docs/HEADLESS.en.md#recovery).
-
-
-</details>
-
-## Original B650M results and limits
-
-The original B650M hardware run's successful child reported SS0 `0x88888888`, SS1 `0x8`, BME disabled, zero
-remaining mappings, completed cleanup and one FLR. The wrapper verified the released
-topology before Windows entry. Windows display recovery was observed by the operator.
-
-| CUDA 12.6 / cuBLAS 12.6, 4096 × 4096 | Three-run median |
-|---|---:|
-| FP32 pedantic | 22.85 TFLOPS |
-| FP16 Tensor / FP32 accumulation | 124.97 TFLOPS |
-| BF16 Tensor / FP32 accumulation | 128.93 TFLOPS |
-
-Future runs of the [benchmark tool](docs/BENCHMARK.en.md) also measure TF32 separately.
-The historical measurements above predate that addition and have no TF32 result.
-
-There is **no contemporary controlled locked baseline** for this headless boot,
-so these values do not establish an unlock percentage. They do not establish game
-or ComfyUI gains, long-term stability, sleep/hibernate resume or repeated automatic
-cold-boot reliability. [Sanitized measurements](evidence/headless-handoff/summary.json)
-and [earlier results](docs/RESULTS.en.md) describe separate experiments.
-
-For the other machines' measurements, see [B660M Profile 2](docs/COMPATIBILITY.en.md),
-[X870 USB evidence](evidence/x870-3090ti-usb/README.md) and
-[B660-PLUS / 3060 USB evidence](evidence/b660plus-3060-usb/README.md) (controlled locked
-baseline: FP16 1.88–1.92×, BF16 1.92–1.95×, TF32 1.93–1.94× over two boots). Those results are tied
-to their reported builds; a later successful build or host test does not extend
-the physical test record.
-
-## Check existing captures
-
-An [offline compatibility checker](docs/CHECK-COMPATIBILITY.en.md) explains whether
-existing probe captures fit the automatic local-profile route and what is missing.
-It needs only Python 3.10+ and runs no probe or unlock:
-
-```powershell
-python -I research/profile/check-compatibility.py "D:\RTX3090-UNLOCK"
-```
-
-A candidate still needs profile generation, host tests and hardware validation.
-An out-of-scope result does not rule out an exact existing fixed profile.
-Use `--json` for a reviewed-shareable report with limited model/topology observations;
-paste it into the optional offline report field in a [compatibility issue](https://github.com/impacifist/Windows-GPU-UNLOCK/issues/new?template=compatibility.yml).
-The guide also covers comparing two reports to investigate common differences.
-
-## Implementation and boundaries
-
-The [GPU family layer](docs/GPU-FAMILIES.en.md) shares reviewed GA102/GA104/GA106
-traits and identical firmware templates, while exact card/platform pins remain
-separate. Existing profile names and support scope are unchanged.
-
-Headless is a separate compile-time profile. Exact GPU/PROM/PCI state, firmware
-driver code, ownership, cold state, immutable selectors and cleanup checks remain.
-The child logs to files only and rejects physical GOP reappearance or changed
-console/input interfaces. Ordinary builds retain their AMD display guards.
-Do not remove checks or substitute a PROM hash to force another machine through.
-
-| Path | Purpose |
-|---|---|
-| `internal-boot/`, `research/headless/` | Internal/headless source, local build, installation and host tests |
-| `unlock/`, `release/` | Preserved legacy USB manual implementation and historical artifacts |
-| `benchmark/`, `evidence/` | Measurement tools and selected public evidence |
-| `docs/` | Compatibility, assets, boot guides and limitations |
-
-No VBIOS flashing or Windows driver replacement is part of the procedure.
-Driver 617.14 was unchanged in the documented run. Host mock tests do not add hardware
-support. New systems require [compatibility reporting](docs/CONTRIBUTING.en.md) and
-[portability validation](docs/PORTABILITY.en.md). A machine inside the hardware-proven envelope
-can build and test its own local profile with the [new-machine pipeline](docs/NEW-MACHINE.en.md).
-This experimental workflow inventories NVIDIA display devices, but deep capture is
-limited to one reviewed RTX 3090 / 3090 Ti, RTX 3060 12GB, RTX 3060 Ti `24c9` or RTX 3070 `2484` identity in the reviewed PCI/BAR state.
-The generic probe also records optional parent PCI information when its observation
-conditions match, helping investigate motherboard differences. This does not enable an unlock or correct PCI state. A generated local
-profile does not add another verified machine profile. USB write builds require all
-22 host jobs, including fresh PCI identity checks, input policy and the topology-specific complete driver-release replay, and unchanged profile,
-fixtures and build inputs; hardware validation is still required. Within this envelope
-the generic probe discovers the bus automatically and the generated profile pins it per
-machine. An optional `-TargetBus` constrains discovery and resumed captures.
-LOCAL discovery also accepts captured PNP0A03/PNP0A08 root identities and up to 16 PCI
-path nodes, pinning the complete ancestry and checking the exact PCI parent. This
-experimental bridge-chain support still requires per-machine validation.
-LOCAL discovery and generation can pin a unique target on any 16-bit PCI segment.
-Prepare, release and PCI access must match that segment as well as the captured bus;
-nonzero-segment operation is experimental and still needs physical validation.
-Single-RTX systems may have no iGPU or separate EDID driver on the non-aggregate path.
-Without a separate EDID driver, non-aggregate LOCAL generation/replay accepts one
-to four unique NVIDIA display children. Three/four-child paths remain experimental;
-four-child coverage is host-only. EDID-driver and aggregate generation retain a two-child limit.
-Recognized AMI aggregate consoles with one or
-two display children can generate an experimental local profile and require their own
-prepare/release replay; this does not establish another hardware success. Multiple NVIDIA GPUs are not generated.
-Staging the unlock package needs `-StageUnlock`.
-
-## License and attribution
-
-The port and reused core are **GPL-2.0-only**; EDK2 and separately attributed
-components retain their licenses. Based on
-[rough2515-hub/rtx3080-unlock-public](https://github.com/rough2515-hub/rtx3080-unlock-public/tree/a08254d269af30ace9e57237abd3d8e6c261e8f5)
-and [Zagitta/gpu-unlock](https://github.com/Zagitta/gpu-unlock/tree/0ebdb1c6308b6a2072be5bf04513472942541956).
-Preserve [LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md) and
-[change history](CHANGES.md). NVIDIA firmware, PROM/BIOS images, drivers and CUDA
-DLLs are not redistributed in this source release.
+[![Buy Me A Coffee](https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=%E2%98%95&slug=cybertiron&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff)](https://buymeacoffee.com/cybertiron)
