@@ -2,6 +2,8 @@
 
 [![Buy Me A Coffee](https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=%E2%98%95&slug=cybertiron&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff)](https://buymeacoffee.com/cybertiron)
 
+*Nobody has bought me a coffee yet. Be the first to change that!* ☕
+
 An **unofficial fork** of
 [windows-GPU-UNLOCK/Windows-GPU-UNLOCK](https://github.com/windows-GPU-UNLOCK/Windows-GPU-UNLOCK)
 that unlocks the full tensor rate of **two RTX 3090 cards in the same boot** and then starts Windows.
