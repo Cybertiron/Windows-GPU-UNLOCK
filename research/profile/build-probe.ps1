@@ -19,7 +19,10 @@ if($windows.Count -ne 1 -or !$windows[0].IsSystem){throw 'WindowsEspGuid must id
 # Same local USB configuration as build-usb.ps1, so the two builds share it.
 $config=Join-Path $boot 'platform-config.h';$marker='/* Local USB configuration (build-usb.ps1). Internal partition unused under GU_USB_MEDIA. */'
 if((Test-Path -LiteralPath $config) -and (Get-Content -LiteralPath $config -TotalCount 1) -ne $marker){throw 'platform-config.h belongs to an internal Configure.ps1 setup; move it aside before a USB build'}
-@($marker,('#define GU_INTERNAL_PARTITION_INITIALIZER '+(GuidC ([guid]::Empty))),('#define GU_WINDOWS_PARTITION_INITIALIZER '+(GuidC $WindowsEspGuid))) | Set-Content -LiteralPath $config -Encoding ascii
+# Local: GU_LOCAL_PROBE_INTERNAL=1 also lets the read-only probe run from the configured internal partition.
+$internal=($env:GU_LOCAL_PROBE_INTERNAL -eq '1');$internalGuid=[guid]::Empty
+if($internal){$internalGuid=[guid](Get-Content -LiteralPath (Join-Path $boot 'local-internal-partition.txt') -Raw).Trim()}
+@($marker,('#define GU_INTERNAL_PARTITION_INITIALIZER '+(GuidC $internalGuid)),('#define GU_WINDOWS_PARTITION_INITIALIZER '+(GuidC $WindowsEspGuid))) | Set-Content -LiteralPath $config -Encoding ascii
 $generated=Join-Path $boot 'generated.h'
 if(!(Test-Path -LiteralPath $generated)){'/* Observation build: GU_DIAGNOSTIC_ONLY excludes all unlock loading. */' | Set-Content -LiteralPath $generated -Encoding ascii}
 Push-Location -LiteralPath $boot
@@ -36,10 +39,11 @@ try {
  # Local two-card board: other NVIDIA controllers are ignored by the probe (explicit bus only).
  $multi=($env:GU_LOCAL_MULTI_NVIDIA -eq '1')
  if($multi){if($busMode -ne 'explicit'){throw 'GU_LOCAL_MULTI_NVIDIA needs -TargetBus'};$defines+='-DGU_PROBE_MULTI_NVIDIA'}
+ $compileOnly=@();if($internal){$compileOnly+='-DGU_LOCAL_PROBE_INTERNAL'}
  $objects=@()
  foreach($source in $sources) {
   $obj="$out/"+[IO.Path]::GetFileNameWithoutExtension($source)+'.obj'
-  & $Clang -target x86_64-pc-windows-msvc -std=c11 -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -fshort-wchar -Os -Wall -Wextra -Werror @defines -I ../../deps/edk2/MdePkg/Include -I ../../deps/edk2/MdePkg/Include/X64 -c $source -o $obj
+  & $Clang -target x86_64-pc-windows-msvc -std=c11 -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -fshort-wchar -Os -Wall -Wextra -Werror @defines @compileOnly -I ../../deps/edk2/MdePkg/Include -I ../../deps/edk2/MdePkg/Include/X64 -c $source -o $obj
   if($LASTEXITCODE -ne 0){throw "Compile failed: $source"}
   $objects+=$obj
  }

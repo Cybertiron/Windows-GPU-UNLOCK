@@ -1,14 +1,14 @@
 # Local two-card build (2026-12-03): Zotac child-only profile -> host tests -> Zotac child,
 # then FE profile -> host tests -> FE child + wrapper pinning the Zotac child.
 # Profiles/evidence are swapped in research/profile/local from the saved copies:
-#   FE:    C:\AI\gpu-unlock\fe-profile-bus0c-20261203\{profile-local.h,local\}
-#   Zotac: C:\AI\gpu-unlock\zotac-child-20261203\{profile-local.h,local\}
+#   FE:    C:\AI\gpu-unlock\fe-profile-bus0b-20261225\{profile-local.h,local\}
+#   Zotac: C:\AI\gpu-unlock\zotac-child-bus0c-20261225\{profile-local.h,local\}
 # Builds files only; -Install copies wrapper + both children to U: (old files to U:\RTX3090-UNLOCK\backup).
 param([switch]$Install)
 $ErrorActionPreference = 'Stop'
 $repo = 'C:\AI\gpu-unlock\Windows-GPU-UNLOCK'
-$fe = 'C:\AI\gpu-unlock\fe-profile-bus0c-20261203'
-$zo = 'C:\AI\gpu-unlock\zotac-child-20261203'
+$fe = 'C:\AI\gpu-unlock\fe-profile-bus0b-20261225'
+$zo = 'C:\AI\gpu-unlock\zotac-child-bus0c-20261225'
 $tools = @{ Clang = 'C:\tools\LLVM20\bin\clang.exe'; LldLink = 'C:\tools\LLVM20\bin\lld-link.exe'; Python = 'C:\Python311\python.exe' }
 $esp = '8da35b62-1d71-4b36-884b-0c35e765b3d3'
 $childRel = 'internal-boot\unlock\build\experimental\entryLatchedSs1Full\internal\automatic\headless-research\usb'
@@ -38,16 +38,16 @@ function Build-Usb([string]$label) {
 
 Push-Location $repo
 try {
-    "== Zotac (child-only, bus 0x04)"
+    "== Zotac (child-only, bus 0x0C)"
     Use-Profile $zo; Test-Profile 'Zotac'; Save-Evidence $zo; Build-Usb 'Zotac'
     Copy-Item (Join-Path $repo "$childRel\*") $zo -Recurse -Force
     $zChild = Join-Path $zo $childName
     $zHash = (Get-FileHash $zChild).Hash.ToLower()
     "Zotac child $zHash"
 
-    "== FE (display card, bus 0x0C) + wrapper pinning the Zotac child"
+    "== FE (display card, bus 0x0B) + wrapper pinning the Zotac child"
     Use-Profile $fe; Test-Profile 'FE'; Save-Evidence $fe
-    $env:GU_LOCAL_SECOND_CHILD = $zChild; $env:GU_LOCAL_SECOND_BUS = '4'
+    $env:GU_LOCAL_SECOND_CHILD = $zChild; $env:GU_LOCAL_SECOND_BUS = '12'
     Build-Usb 'FE-second'
     Remove-Item Env:GU_LOCAL_SECOND_CHILD, Env:GU_LOCAL_SECOND_BUS
     $wrapper = Join-Path $repo 'internal-boot\boot\build\headless\HEADLESS.EFI'

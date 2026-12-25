@@ -66,3 +66,29 @@ Helper scripts used on this machine. Paths are hard-coded to `C:\AI\gpu-unlock\.
 
 Local profiles, captures and build outputs are **not** included (they are machine-specific and
 git-ignored upstream). You need your own probe captures for your own cards.
+
+## Update 2026-12-25: both cards in CPU slots (x8/x8)
+
+The table above describes the first layout (x16 + chipset x4). The cards were then moved:
+
+| | Card | Slot / bus | Role |
+|---|---|---|---|
+| child 1 | RTX 3090 Founders Edition | CPU x8, bus `0x0B`, root port 3.1 | display |
+| child 2 | Zotac RTX 3090 | CPU x8, bus `0x0C`, root port 3.2 | headless |
+
+- **Moving a card needs new profiles.** The old build found no card on its pinned bus, stopped at
+  `pre-release-cold-check` before releasing any driver, and Windows booted normally with both
+  cards locked. After two fresh probe captures per card, only `GU_TARGET_BUS` differed in each
+  generated profile (besides the capture hashes).
+- **Result:** on the first boot of the rebuilt package both cards read `SS0=0x88888888
+  SS1=0x00000008` in Windows (driver 621.47). BF16 has not been re-measured in this layout.
+- **The read-only probe can run from the internal partition.** Set
+  `GU_LOCAL_PROBE_INTERNAL=1` (with `GU_LOCAL_MULTI_NVIDIA=1`) and run
+  `build-probe.ps1 -TargetBus <bus>`; the probe then also accepts the partition from
+  `local-internal-partition.txt`, so no USB stick or boot menu is needed. If it fails, it returns
+  to the firmware boot order instead of halting. Here a plain Windows Restart was enough
+  between captures; the generator still refuses a capture that was not in the power-on state.
+- **`unlock_autotest.ps1` fix:** old reports are now pruned by time, not by name. The child takes
+  the first free `AUTOnnnnnn` number, so after pruning the newest report got a low number and was
+  deleted before it was read. The script then reported that no unlock had happened.
+- `local-tools/build-two-card.ps1` and `unlock_autotest.ps1` now use the x8/x8 buses.

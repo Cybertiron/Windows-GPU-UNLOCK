@@ -66,10 +66,10 @@ function RunT([string]$exe, [string]$argline, [int]$sec) {
     Remove-Item $o, $e -ErrorAction SilentlyContinue
     return @{ ok = ($p.ExitCode -eq 0); text = $t }
 }
-# Dvi kortos (2026-12-03): FE (PCI bus 0x0C, ekranas) ir Zotac (0x04). Wrapper'is viename
+# Dvi kortos (nuo 2026-12-25 abi CPU lizduose, x8/x8): FE (PCI bus 0x0B, ekranas) ir Zotac (0x0C). Wrapper'is viename
 # įkrovime atrakina abi: pirma FE, tada Zotac. Kiekviena korta matuojama atskirai:
 # selektoriai pagal jos magistralę, tensor bench per CUDA_VISIBLE_DEVICES=<jos UUID>.
-$cards = @(@{ name = 'FE'; bus = '0c'; bdf = '0:12:0.0' }, @{ name = 'Zotac'; bus = '04'; bdf = '0:4:0.0' })
+$cards = @(@{ name = 'FE'; bus = '0b'; bdf = '0:11:0.0' }, @{ name = 'Zotac'; bus = '0c'; bdf = '0:12:0.0' })
 function GpuUuid([string]$bus) {
     try {
         $row = (& "$env:SystemRoot\System32\nvidia-smi.exe" --query-gpu=pci.bus_id,uuid --format=csv,noheader) |
@@ -80,7 +80,7 @@ function GpuUuid([string]$bus) {
 }
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 # SS0/SS1 (reikia admin). Grąžina 'atrakinti' / 'užrakinti' / 'nežinoma' ir pilną tekstą.
-function ReadSel([string]$bus = '0c') {
+function ReadSel([string]$bus = '0b') {
     if (-not $admin) { return @{ state = 'nežinoma'; text = '(ne admin - praleista)' } }
     $r = RunT 'C:\Python311\python.exe' "-X utf8 `"$(Join-Path $dir 'read_selectors.py')`" $bus" 60
     $state = if ($r.text -match 'ATRAKINTI \(0x88888888') { 'atrakinti' }
@@ -95,12 +95,13 @@ if ((Test-Path $out) -and -not $Force) { exit }
 
 # Unlock žurnalai: vidinis skaidinys U: (300 MB) arba USB raktas G:. Laikom tik paskutinius
 # 50 kiekvienos rūšies, kad U: niekada neprisipildytų (~0.8 MB vienam paleidimui).
+# Pagal laiką, ne vardą: EFI ima pirmą laisvą numerį, tad po valymo naujausia ataskaita gali būti AUTO000000.
 function Prune($root) {
     foreach ($pat in 'HLS*.TXT', 'STOP*.TXT') {
-        Get-ChildItem $root -Filter $pat -File -ErrorAction SilentlyContinue | Sort-Object Name |
+        Get-ChildItem $root -Filter $pat -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime |
             Select-Object -SkipLast 50 | Remove-Item -Force -ErrorAction SilentlyContinue
     }
-    Get-ChildItem $root -Filter 'AUTO*' -Directory -ErrorAction SilentlyContinue | Sort-Object Name |
+    Get-ChildItem $root -Filter 'AUTO*' -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime |
         Select-Object -SkipLast 50 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
 $roots = @('U:\RTX3090-UNLOCK', 'G:\RTX3090-UNLOCK')
@@ -123,9 +124,10 @@ if (-not $Force) {
     }
     if (-not $fresh) {
         Start-Sleep 20   # tvarkyklė turi spėti užsikrauti
-        $sel = ReadSel
-        $why = if ($sel.state -eq 'atrakinti') { 'Selektoriai vis dėlto atrakinti.' } elseif ($sel.state -eq 'užrakinti') { 'Korta veikia įprastu (užrakintu) greičiu.' } else { 'Selektorių būsena nežinoma.' }
-        Notify 'GPU unlock šįkart nebuvo' "Windows pasileido be unlock'o. $why"
+        $st = foreach ($c in $cards) { $r = ReadSel $c.bus; "$($c.name): $($r.state)"; Set-Content -Encoding utf8 (Join-Path $dir "selectors-$($c.name).txt") $r.text }
+        $st = $st -join ", "
+        $why = "Kortų būsena: $st."
+        Notify 'GPU unlock: nėra ataskaitos' "Šio paleidimo unlock'o ataskaitos nerasta. $why"
         exit
     }
     # Dvi kortos: šio įkrovimo ataskaitos (FE ir Zotac) parašytos per kelias minutes viena po kitos.

@@ -341,7 +341,7 @@ static EFI_STATUS Prepare(VOID *Context) {
      volume is the device this image was loaded from, and it must be USB. */
   EFI_DEVICE_PATH_PROTOCOL *ownPath=NULL;BOOLEAN usb=FALSE;
   EFI_STATUS s=PathFor(OwnDevice,&ownPath);
-#ifdef GU_USB_MEDIA
+#if defined(GU_USB_MEDIA) || defined(GU_LOCAL_PROBE_INTERNAL)
   /* Local: or the one configured internal partition (platform-config.h). */
   if(s!=EFI_SUCCESS || !GuInspectPath(ownPath,NULL,NULL,&usb,NULL) ||
      (!usb && !GuPathIsPartition(ownPath,&GuInternalPartition)))return EFI_COMPROMISED_DATA;
@@ -590,7 +590,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE Image,EFI_SYSTEM_TABLE *St) {
   }
   Beacon(s);
 #endif
-#if defined(GU_DIAGNOSTIC_ONLY) && defined(GU_USB_MEDIA)
+#if defined(GU_DIAGNOSTIC_ONLY) && (defined(GU_USB_MEDIA) || defined(GU_LOCAL_PROBE_INTERNAL))
   /* Observation stick: this image never releases a driver or writes GPU state,
    * so a failed capture or Windows load hands back to the firmware BootOrder. */
   if(Log){(void)Log->Close(Log);Log=NULL;}
